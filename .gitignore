@@ -10,3 +10,6 @@ antigravity-oauth-token
 state.json
 .env
 .env.*
+
+# Local launch media renders (keep git repo lean)
+promo-videos/
