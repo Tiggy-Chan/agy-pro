@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-seamless-zh.svg" width="880" alt="agy-pro 中途 8ms 无感热切 429 动态演示（零重启、不断任务、高上下文标签微标）" />
+  <img src="docs/assets/demo-seamless-zh.gif" width="880" alt="agy-pro 中途 8ms 无感热切 429 连贯动图演示（零重启、不断任务）" />
 </p>
 
 <p align="center">
