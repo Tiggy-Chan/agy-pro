@@ -325,6 +325,7 @@ type LiveMeta struct {
 	Title   string
 	Preview string
 	Running bool
+	Waiting bool
 }
 
 // MetaReader keeps a single read-only SQLite handle to conversation_summaries.db
@@ -384,11 +385,13 @@ func (r *MetaReader) Lookup(convID string) (LiveMeta, bool) {
 		}
 	}
 	up := strings.ToUpper(strings.TrimSpace(status))
-	running := up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY" || notFullyIdle != 0
+	waiting := strings.Contains(up, "WAITING")
+	running := up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY" || waiting || notFullyIdle != 0
 	return LiveMeta{
 		Title:   singleLine(title),
 		Preview: singleLine(preview),
 		Running: running,
+		Waiting: waiting,
 	}, true
 }
 

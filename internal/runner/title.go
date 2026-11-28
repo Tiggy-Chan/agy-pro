@@ -13,6 +13,7 @@ type TabState int
 const (
 	TabIdle TabState = iota
 	TabRunning
+	TabWaiting
 	TabSwitching
 )
 
@@ -20,6 +21,7 @@ var tabSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦",
 
 const (
 	tabIdlePrefix      = "✦"
+	tabWaitingPrefix   = "⏸"
 	tabSwitchingPrefix = "↻"
 	tabTitleMaxCols    = 28
 )
@@ -135,7 +137,7 @@ func (s *TabTitleSync) Update(dbTitle, dbPreview string, running bool) {
 	}
 
 	if running {
-		if s.state != TabRunning {
+		if s.state != TabRunning && s.state != TabWaiting {
 			s.state = TabRunning
 			s.frame = 0
 		}
@@ -143,6 +145,25 @@ func (s *TabTitleSync) Update(dbTitle, dbPreview string, running bool) {
 		s.state = TabIdle
 	}
 	s.emitIfChanged()
+}
+
+// SetWaiting toggles the paused-for-user indicator (`⏸ <title>`) while waiting on
+// an approval gate or ask_question prompt.
+func (s *TabTitleSync) SetWaiting(waiting bool) {
+	if s == nil || !s.enabled {
+		return
+	}
+	if waiting {
+		if s.state != TabSwitching {
+			s.state = TabWaiting
+			s.emitIfChanged()
+		}
+		return
+	}
+	if s.state == TabWaiting {
+		s.state = TabRunning
+		s.emitIfChanged()
+	}
 }
 
 // TickSpinner advances the braille spinner frame smoothly while running (no-op when idle).
@@ -191,6 +212,8 @@ func (s *TabTitleSync) formatted() string {
 	switch s.state {
 	case TabRunning:
 		return tabSpinnerFrames[s.frame%len(tabSpinnerFrames)] + " " + title
+	case TabWaiting:
+		return tabWaitingPrefix + " " + title
 	case TabSwitching:
 		return tabSwitchingPrefix + " " + title
 	default:

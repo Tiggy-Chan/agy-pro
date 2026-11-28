@@ -59,6 +59,19 @@ func TestTabTitleSyncLifecycleSpinnerAndRename(t *testing.T) {
 
 	// Restore clears OSC 0 fallback and pops title stack cleanly in one atomic write
 	buf.Reset()
+	s.Update("测试会话", "", true)
+	buf.Reset()
+	s.SetWaiting(true)
+	if buf.String() != "\x1b]0;⏸ 测试会话\x07" {
+		t.Fatalf("expected waiting prefix ⏸, got %q", buf.String())
+	}
+	buf.Reset()
+	s.SetWaiting(false)
+	if !strings.HasPrefix(buf.String(), "\x1b]0;⠋ 测试会话\x07") {
+		t.Fatalf("expected resume to running spinner after SetWaiting(false), got %q", buf.String())
+	}
+
+	buf.Reset()
 	s.Restore()
 	if buf.String() != "\x1b]0;\x07\x1b[23;0t" {
 		t.Fatalf("expected OSC 0 clear + title stack pop on Restore, got %q", buf.String())

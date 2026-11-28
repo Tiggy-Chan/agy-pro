@@ -311,6 +311,8 @@
   "notify.done_title": "agy-pro · Task Completed",
   "notify.done_body": "✦ %s (elapsed %s)",
   "notify.failover_title": "agy-pro · Auto-Switched Account",
+  "notify.waiting_title": "agy-pro · Action Needed",
+  "notify.waiting_body": "⏸ %s is waiting for your input or approval",
 
   "quota.err.no_lines": "no quota lines returned",
   "quota.err.parse_failed": "failed to parse quota response",
