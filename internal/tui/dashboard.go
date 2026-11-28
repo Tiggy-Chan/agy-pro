@@ -1118,6 +1118,9 @@ func formatSessionStatsSummary(s sessions.Session) string {
 	if s.Subagents > 0 {
 		parts = append(parts, ui.SAccent.Render(i18n.T("ui.sessions.stat_sub", s.Subagents)))
 	}
+	if sz := sessions.SessionDiskUsage("", s.ID); sz >= 100_000 {
+		parts = append(parts, ui.SDim.Render(i18n.T("ui.sessions.stat_disk", sessions.FmtBytes(sz))))
+	}
 	return strings.Join(parts, ui.SDim.Render(" · "))
 }
 
