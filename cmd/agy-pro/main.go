@@ -52,9 +52,13 @@ func renderHelp() string {
 	}
 	var b strings.Builder
 	b.WriteString("\n")
-	b.WriteString(ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version) + "  " + ui.SDim.Render(i18n.T("help.tagline")) + "\n\n")
-	b.WriteString(ui.SHead.Render(i18n.T("help.usage")) + "\n")
-	b.WriteString("  " + ui.SBold.Render("agy-pro") + " " + ui.SDim.Render(i18n.T("help.usage_args")) + "\n\n")
+	b.WriteString(ui.RenderLogoBanner([]string{
+		ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version),
+		ui.SDim.Render(i18n.T("help.tagline")),
+		ui.SDim.Render(i18n.T("help.usage")+": ") + ui.SBold.Render("agy-pro") + " " + ui.SDim.Render(i18n.T("help.usage_args")),
+		"",
+		"",
+	}) + "\n\n")
 
 	b.WriteString(ui.SHead.Render(i18n.T("help.core_commands")) + "\n")
 	b.WriteString(cmdLine("agy-pro [flags...]", i18n.T("help.cmd.default")))
@@ -1397,7 +1401,13 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 	}
 
 	var b strings.Builder
-	b.WriteString(badge + "  " + ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" · doctor") + "\n")
+	b.WriteString(ui.RenderLogoBanner([]string{
+		badge + "  " + ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" · doctor"),
+		ui.SDim.Render(i18n.T("help.tagline")),
+		ui.SDim.Render(fmt.Sprintf("%s/%s · %s", runtime.GOOS, runtime.GOARCH, i18n.DisplayPref(st.Language))),
+		"",
+		"",
+	}) + "\n")
 	b.WriteString(ui.Hairline(innerW) + "\n")
 	b.WriteString(ui.SHead.Render(i18n.T("doctor.section.env")) + "\n")
 	b.WriteString(strings.Join(envLines, "\n") + "\n\n")

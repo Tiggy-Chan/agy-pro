@@ -265,3 +265,35 @@ func DisplayEmail(email string, masked bool) string {
 	}
 	return MaskEmail(email)
 }
+
+func pxColor(hex, s string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)).Render(s)
+}
+
+// PixelLogoLines returns agy-pro's 5-row x 15-col terminal pixel logo:
+// the iconic luminous Antigravity arch framing a 4-color Gemini four-pointed sparkle.
+func PixelLogoLines() []string {
+	return []string{
+		"     " + pxColor("#F8B62D", "██") + pxColor("#F48231", "█") + pxColor("#F25D36", "██") + "     ",
+		"   " + pxColor("#9EC944", "██") + pxColor("#ECA730", "██") + pxColor("#F46B33", "███") + pxColor("#E7453A", "██") + "   ",
+		"  " + pxColor("#65BF54", "██") + pxColor("#4FA785", "██") + "   " + pxColor("#647CE0", "██") + pxColor("#9454AE", "██") + "  ",
+		"  " + pxColor("#46B36D", "██") + "  " + pxColor("#FBBC04", "▄") + pxColor("#FC413D", "█") + pxColor("#3186FF", "▄") + "  " + pxColor("#3B7AF5", "██") + "  ",
+		pxColor("#63ACFA", "██") + pxColor("#4D96F7", "██") + "  " + pxColor("#FBBC04", "▀") + pxColor("#00B95C", "█") + pxColor("#3186FF", "▀") + "  " + pxColor("#387BF5", "██") + pxColor("#4285F4", "██"),
+	}
+}
+
+// RenderLogoBanner renders the 5-row pixel logo on the left beside up to 5 lines of text on the right.
+func RenderLogoBanner(rightLines []string) string {
+	logo := PixelLogoLines()
+	var b strings.Builder
+	for i, l := range logo {
+		b.WriteString("  " + l)
+		if i < len(rightLines) && rightLines[i] != "" {
+			b.WriteString("    " + rightLines[i])
+		}
+		if i < len(logo)-1 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
