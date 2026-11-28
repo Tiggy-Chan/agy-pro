@@ -30,6 +30,7 @@ import (
 
 var validSubcommands = []string{
 	"auth",
+	"clean",
 	"config",
 	"doctor",
 	"help",
@@ -65,6 +66,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro use <acct> [flags]", i18n.T("help.cmd.use")))
 	b.WriteString(cmdLine("agy-pro auth <login|import|rm>", i18n.T("help.cmd.auth")))
 	b.WriteString(cmdLine("agy-pro config [key val]", i18n.T("help.cmd.config")))
+	b.WriteString(cmdLine("agy-pro clean [--apply]", i18n.T("help.cmd.clean")))
 	b.WriteString(cmdLine("agy-pro doctor", i18n.T("help.cmd.doctor")))
 	b.WriteString("\n")
 
@@ -1261,6 +1263,15 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 		}
 		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SAmber.Render("!"), i18n.T("doctor.schema"), ui.SAmber.Render(i18n.T("doctor.schema_drift", detail))))
 	}
+	diskRep := sessions.AuditDisk("", nil)
+	if diskRep.TotalBytes > 0 {
+		diskDetail := fmt.Sprintf("%s (db %s · brain %s · log %s)",
+			sessions.FmtBytes(diskRep.TotalBytes),
+			sessions.FmtBytes(diskRep.ConversationsBytes),
+			sessions.FmtBytes(diskRep.BrainBytes),
+			sessions.FmtBytes(diskRep.LogsBytes))
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.disk"), ui.SDim.Render(diskDetail)))
+	}
 
 	var acctLines []string
 	if len(order) == 0 {
@@ -2064,6 +2075,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdAuth(v, rest)
 	case "config":
 		return cmdConfig(v, rest)
+	case "clean":
+		return cmdClean(rest)
 	case "doctor":
 		return cmdDoctor(v, rest)
 	}
