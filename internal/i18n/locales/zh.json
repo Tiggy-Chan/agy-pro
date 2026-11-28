@@ -311,6 +311,8 @@
   "notify.done_title": "agy-pro · 任务已完成",
   "notify.done_body": "✦ %s（耗时 %s）",
   "notify.failover_title": "agy-pro · 已自动切号续跑",
+  "notify.waiting_title": "agy-pro · 等待你确认",
+  "notify.waiting_body": "⏸ %s 正在等你回复或审批",
 
   "quota.err.no_lines": "未返回额度行",
   "quota.err.parse_failed": "额度响应解析失败",

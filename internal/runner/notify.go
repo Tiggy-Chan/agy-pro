@@ -13,17 +13,24 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
-const DefaultNotifyMinDuration = 30 * time.Second
+const (
+	DefaultNotifyMinDuration  = 30 * time.Second
+	DefaultWaitingNotifyDelay = 12 * time.Second
+)
 
 // Notifier dispatches lightweight, non-blocking desktop notifications when long-running
-// agent turns finish (RUNNING -> IDLE after >= MinDuration) or when 429 failover triggers.
+// agent turns finish (RUNNING -> IDLE after >= MinDuration), when a session blocks waiting
+// for user confirmation/approval (>= WaitingDelay), or when 429 failover triggers.
 // Completely silent on headless SSH terminals or when disabled via config / AGY_PRO_NO_NOTIFY=1.
 type Notifier struct {
-	enabled      bool
-	minDuration  time.Duration
-	wasRunning   bool
-	runningSince time.Time
-	sendFn       func(title, body string)
+	enabled         bool
+	minDuration     time.Duration
+	waitingDelay    time.Duration
+	wasRunning      bool
+	runningSince    time.Time
+	waitingSince    time.Time
+	waitingNotified bool
+	sendFn          func(title, body string)
 }
 
 func NewNotifier(enabled bool, minDuration time.Duration) *Notifier {
@@ -34,9 +41,36 @@ func NewNotifier(enabled bool, minDuration time.Duration) *Notifier {
 		minDuration = DefaultNotifyMinDuration
 	}
 	return &Notifier{
-		enabled:     enabled,
-		minDuration: minDuration,
-		sendFn:      dispatchDesktopNotify,
+		enabled:      enabled,
+		minDuration:  minDuration,
+		waitingDelay: DefaultWaitingNotifyDelay,
+		sendFn:       dispatchDesktopNotify,
+	}
+}
+
+// ObserveWaiting tracks whether the active session is blocked waiting on user input
+// (e.g. ask_question or tool permission approval) and fires a single desktop notification
+// if the user hasn't responded within waitingDelay (default 12s).
+func (n *Notifier) ObserveWaiting(title string, waiting bool, now time.Time) {
+	if n == nil || !n.enabled {
+		return
+	}
+	if !waiting {
+		n.waitingSince = time.Time{}
+		n.waitingNotified = false
+		return
+	}
+	if n.waitingSince.IsZero() {
+		n.waitingSince = now
+		return
+	}
+	if !n.waitingNotified && now.Sub(n.waitingSince) >= n.waitingDelay {
+		n.waitingNotified = true
+		label := sanitizeTabTitle(title)
+		if label == "" {
+			label = i18n.T("notify.default_session")
+		}
+		n.send(i18n.T("notify.waiting_title"), i18n.T("notify.waiting_body", label))
 	}
 }
 

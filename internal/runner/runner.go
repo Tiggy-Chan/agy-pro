@@ -79,6 +79,9 @@ var (
 	)
 
 	resetsInRe = regexp.MustCompile(`(?i)Resets in\s+(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?`)
+
+	waitingStartRe = regexp.MustCompile(`(?i)conversation_manager\.go:\d+\]\s+Surfacing\s+(?:ask_question|permission|tool_permission|approval|confirmation|plan)`)
+	waitingEndRe   = regexp.MustCompile(`(?i)(?:AskQuestion response for conversation|Permission response for conversation|Forwarding user message to conversation|Cancelling in-progress response for conversation)`)
 )
 
 type RunResult struct {
@@ -183,41 +186,64 @@ func StripLogFileArg(args []string) []string {
 	return out
 }
 
-// ScanLog incrementally parses agy's backend --log-file for conversation UUID,
-// authenticated email, and genuine backend HTTP 429 ResourceExhausted errors.
-func ScanLog(logPath string, offset int64) (int64, string, string, string) {
+type LogScanResult struct {
+	Offset         int64
+	ConvID         string
+	AuthEmail      string
+	QuotaLine      string
+	WaitingStarted bool
+	WaitingCleared bool
+}
+
+// ScanLogEvents incrementally parses agy's backend --log-file for conversation UUID,
+// authenticated email, genuine backend HTTP 429 errors, and user-input waiting gates.
+func ScanLogEvents(logPath string, offset int64) LogScanResult {
+	res := LogScanResult{Offset: offset}
 	f, err := os.Open(logPath)
 	if err != nil {
-		return offset, "", "", ""
+		return res
 	}
 	defer f.Close()
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return offset, "", "", ""
+		return res
 	}
 	data, err := io.ReadAll(f)
 	if err != nil || len(data) == 0 {
-		return offset, "", "", ""
+		return res
 	}
-	newOff := offset + int64(len(data))
-	var convID, authEmail, quotaLine string
+	res.Offset = offset + int64(len(data))
 	for _, line := range strings.Split(string(data), "\n") {
 		for _, rx := range convLogRes {
 			if m := rx.FindStringSubmatch(line); m != nil {
-				convID = m[1]
+				res.ConvID = m[1]
 			}
 		}
 		if m := authEmailRe.FindStringSubmatch(line); m != nil {
-			authEmail = strings.ToLower(strings.TrimSpace(m[1]))
+			res.AuthEmail = strings.ToLower(strings.TrimSpace(m[1]))
 		}
 		if BackendLogQuotaRe.MatchString(line) {
 			// Preserve fatal turn-ending 429 lines: agy often logs a non-fatal wrapper line
 			// 3ms after `agent executor error: ...`, which must NEVER clobber FatalTurnQuotaRe!
-			if quotaLine == "" || FatalTurnQuotaRe.MatchString(line) || !FatalTurnQuotaRe.MatchString(quotaLine) {
-				quotaLine = line
+			if res.QuotaLine == "" || FatalTurnQuotaRe.MatchString(line) || !FatalTurnQuotaRe.MatchString(res.QuotaLine) {
+				res.QuotaLine = line
 			}
 		}
+		if waitingStartRe.MatchString(line) {
+			res.WaitingStarted = true
+			res.WaitingCleared = false
+		} else if waitingEndRe.MatchString(line) {
+			res.WaitingCleared = true
+			res.WaitingStarted = false
+		}
 	}
-	return newOff, convID, authEmail, quotaLine
+	return res
+}
+
+// ScanLog incrementally parses agy's backend --log-file for conversation UUID,
+// authenticated email, and genuine backend HTTP 429 ResourceExhausted errors.
+func ScanLog(logPath string, offset int64) (int64, string, string, string) {
+	ev := ScanLogEvents(logPath, offset)
+	return ev.Offset, ev.ConvID, ev.AuthEmail, ev.QuotaLine
 }
 
 // ConversationExists checks whether convID has an actual persisted local conversation store
@@ -514,6 +540,7 @@ func RunInteractiveOnce(
 		lastVerifyAt    time.Time
 		fatalDetectedAt time.Time
 		fatalLine       = ""
+		logWaiting      = false
 	)
 
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -579,13 +606,20 @@ loop:
 				break loop
 			}
 		case <-ticker.C:
-			newOff, cID, aEm, qLine := ScanLog(logPath, logOffset)
-			logOffset = newOff
+			ev := ScanLogEvents(logPath, logOffset)
+			logOffset = ev.Offset
+			cID, aEm, qLine := ev.ConvID, ev.AuthEmail, ev.QuotaLine
+			if ev.WaitingStarted {
+				logWaiting = true
+			} else if ev.WaitingCleared {
+				logWaiting = false
+			}
 			if cID != "" && cID != convID {
 				if convID != "" {
 					titleSync.OnConversationSwitch()
 				}
 				convID = cID
+				logWaiting = false
 				if opts.OnConvChange != nil {
 					opts.OnConvChange(convID)
 				}
@@ -603,9 +637,16 @@ loop:
 			}
 			if convID != "" {
 				if meta, ok := metaReader.Lookup(convID); ok {
+					nowTick := time.Now()
+					if !meta.Running {
+						logWaiting = false
+					}
+					waiting := meta.Waiting || (meta.Running && logWaiting)
 					titleSync.Update(meta.Title, meta.Preview, meta.Running)
-					notifier.Observe(titleSync.CurrentTitle(), meta.Running, time.Now())
-					awakeGuard.SetActive(meta.Running)
+					titleSync.SetWaiting(waiting)
+					notifier.Observe(titleSync.CurrentTitle(), meta.Running, nowTick)
+					notifier.ObserveWaiting(titleSync.CurrentTitle(), waiting, nowTick)
+					awakeGuard.SetActive(meta.Running && !waiting)
 				}
 			}
 			// Fast path: agy logged a fatal turn-ending `agent executor error: ... (ResourceExhausted, HTTP 429)`
