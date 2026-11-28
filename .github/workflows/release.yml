@@ -64,6 +64,11 @@ jobs:
           done
           (cd dist && sha256sum agy-pro-* > checksums.txt)
           cat dist/checksums.txt
+          python3 scripts/gen-pkg-manifests.py \
+            --version "${VER}" \
+            --checksums dist/checksums.txt \
+            --homebrew-out dist/agy-pro.rb \
+            --scoop-out dist/agy-pro.json
 
       - name: Publish GitHub Release
         env:
@@ -77,3 +82,22 @@ jobs:
               --title "agy-pro ${TAG}" \
               --generate-notes
           fi
+
+      - name: Sync Homebrew Tap & Scoop Bucket (if TAP_GITHUB_TOKEN is set)
+        if: ${{ secrets.TAP_GITHUB_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          git config --global user.name "Tiggy-Chan"
+          git config --global user.email "tiggychan233@gmail.com"
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/Tiggy-Chan/homebrew-tap.git" tap_repo
+          mkdir -p tap_repo/Formula
+          cp dist/agy-pro.rb tap_repo/Formula/agy-pro.rb
+          (cd tap_repo && git add Formula/agy-pro.rb && (git diff --cached --quiet || (git commit -m "chore(agy-pro): update formula to ${TAG}" && git push)))
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/Tiggy-Chan/scoop-bucket.git" scoop_repo
+          mkdir -p scoop_repo/bucket
+          cp dist/agy-pro.json scoop_repo/bucket/agy-pro.json
+          (cd scoop_repo && git add bucket/agy-pro.json && (git diff --cached --quiet || (git commit -m "chore(agy-pro): update manifest to ${TAG}" && git push)))

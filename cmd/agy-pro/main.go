@@ -41,6 +41,7 @@ var validSubcommands = []string{
 	"search",
 	"status",
 	"ui",
+	"update",
 	"usage",
 	"use",
 }
@@ -69,6 +70,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro auth <login|import|rm>", i18n.T("help.cmd.auth")))
 	b.WriteString(cmdLine("agy-pro config [key val]", i18n.T("help.cmd.config")))
 	b.WriteString(cmdLine("agy-pro clean [--apply]", i18n.T("help.cmd.clean")))
+	b.WriteString(cmdLine("agy-pro update [--check]", i18n.T("help.cmd.update")))
 	b.WriteString(cmdLine("agy-pro doctor", i18n.T("help.cmd.doctor")))
 	b.WriteString("\n")
 
@@ -2161,6 +2163,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdConfig(v, rest)
 	case "clean":
 		return cmdClean(rest)
+	case "update":
+		return cmdUpdate(rest)
 	case "doctor":
 		return cmdDoctor(v, rest)
 	}
