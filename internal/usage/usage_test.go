@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,20 @@ func TestUsageScannerAggregatesModelsSessionsAndRanges(t *testing.T) {
 	repAll := sc.Scan(RangeAll, now)
 	if repAll.Total.Calls != 4 || len(repAll.ByModel) != 2 {
 		t.Fatalf("unexpected All report: total=%+v models=%+v", repAll.Total, repAll.ByModel)
+	}
+	if len(repAll.ByWorkspace) == 0 || len(repAll.Daily) != 14 {
+		t.Fatalf("expected ByWorkspace and 14d Daily trend, got ws=%d daily=%d", len(repAll.ByWorkspace), len(repAll.Daily))
+	}
+	if len(rep7d.Daily) != 7 {
+		t.Fatalf("expected 7d Daily trend, got %d", len(rep7d.Daily))
+	}
+	spark, peakTok, peakDate := RenderSparkline([]DayBucket{
+		{Date: "11-23", Tokens: 0},
+		{Date: "11-24", Tokens: 25_000_000},
+		{Date: "11-25", Tokens: 100_000_000},
+	})
+	if peakTok != 100_000_000 || peakDate != "11-25" || len([]rune(spark)) != 3 || !strings.HasPrefix(spark, "·") || !strings.HasSuffix(spark, "█") {
+		t.Fatalf("unexpected RenderSparkline: spark=%q peak=%d date=%q", spark, peakTok, peakDate)
 	}
 	if FmtTokens(1_454_413_413) != "1.45B" || FmtTokens(72_763_694) != "72.8M" || FmtTokens(630_647) != "631K" {
 		t.Fatalf("unexpected FmtTokens formatting")

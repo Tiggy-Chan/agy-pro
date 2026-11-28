@@ -119,10 +119,23 @@ func RollupModels(models []ModelRow, maxRows int, otherLabel func(count int) str
 }
 
 type SessionRow struct {
-	ConvID string
-	Title  string
-	Stats  BucketStats
-	LastAt time.Time
+	ConvID    string
+	Title     string
+	Workspace string
+	Stats     BucketStats
+	LastAt    time.Time
+}
+
+type WorkspaceRow struct {
+	Workspace string
+	Sessions  int
+	Stats     BucketStats
+}
+
+type DayBucket struct {
+	Date   string // MM-DD (local date)
+	Tokens int64
+	Calls  int
 }
 
 type Report struct {
@@ -131,8 +144,44 @@ type Report struct {
 	ActiveConvs int
 	ByModel     []ModelRow
 	BySession   []SessionRow
+	ByWorkspace []WorkspaceRow
+	Daily       []DayBucket
 	ScannedDBs  int
 	ElapsedMs   int64
+}
+
+// RenderSparkline builds a compact Unicode sparkline (▁▂▃▄▅▆▇█, · for zero days)
+// alongside peak token count and date label.
+func RenderSparkline(days []DayBucket) (spark string, peakTokens int64, peakDate string) {
+	if len(days) == 0 {
+		return "", 0, ""
+	}
+	for _, d := range days {
+		if d.Tokens > peakTokens {
+			peakTokens = d.Tokens
+			peakDate = d.Date
+		}
+	}
+	if peakTokens <= 0 {
+		return strings.Repeat("·", len(days)), 0, ""
+	}
+	blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+	var b strings.Builder
+	for _, d := range days {
+		if d.Tokens <= 0 {
+			b.WriteRune('·')
+			continue
+		}
+		idx := int(float64(d.Tokens) / float64(peakTokens) * float64(len(blocks)-1))
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(blocks) {
+			idx = len(blocks) - 1
+		}
+		b.WriteRune(blocks[idx])
+	}
+	return b.String(), peakTokens, peakDate
 }
 
 type fileCacheEntry struct {
@@ -393,9 +442,10 @@ func scanConversationDB(dbPath string, fallbackTS int64) []CallRecord {
 }
 
 type summaryInfo struct {
-	title    string
-	parentID string
-	depth    int
+	title     string
+	workspace string
+	parentID  string
+	depth     int
 }
 
 func loadSummaryMap(dbPath string) map[string]summaryInfo {
@@ -410,22 +460,40 @@ func loadSummaryMap(dbPath string) map[string]summaryInfo {
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(parent_conversation_id, ''), COALESCE(nesting_depth, 0) FROM conversation_summaries`)
+	rows, err := db.Query(`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''), COALESCE(parent_conversation_id, ''), COALESCE(nesting_depth, 0) FROM conversation_summaries`)
+	hasWS := true
 	if err != nil {
-		return out
+		// Backward-compatible fallback if an older/minimal schema lacks workspace_uris
+		hasWS = false
+		rows, err = db.Query(`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(parent_conversation_id, ''), COALESCE(nesting_depth, 0) FROM conversation_summaries`)
+		if err != nil {
+			return out
+		}
 	}
 	defer rows.Close()
+	home := vault.HomeDir()
 	for rows.Next() {
-		var id, title, preview, parent string
+		var id, title, preview, wsRaw, parent string
 		var depth int
-		if rows.Scan(&id, &title, &preview, &parent, &depth) != nil {
-			continue
+		if hasWS {
+			if rows.Scan(&id, &title, &preview, &wsRaw, &parent, &depth) != nil {
+				continue
+			}
+		} else {
+			if rows.Scan(&id, &title, &preview, &parent, &depth) != nil {
+				continue
+			}
 		}
 		t := strings.TrimSpace(strings.Join(strings.Fields(title), " "))
 		if t == "" {
 			t = strings.TrimSpace(strings.Join(strings.Fields(preview), " "))
 		}
-		out[id] = summaryInfo{title: t, parentID: strings.TrimSpace(parent), depth: depth}
+		ws := "-"
+		if parsed := sessions.ParseWorkspaceURIs(wsRaw); len(parsed) > 0 {
+			s := sessions.Session{Workspaces: parsed}
+			ws = s.PrimaryWorkspace(home)
+		}
+		out[id] = summaryInfo{title: t, workspace: ws, parentID: strings.TrimSpace(parent), depth: depth}
 	}
 	return out
 }
@@ -463,6 +531,17 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 	t0 := time.Now()
 	rep := Report{Range: rk}
 	cutoff := cutoffForRange(rk, now)
+	trendDays := 7
+	if rk == RangeAll {
+		trendDays = 14
+	}
+	loc := now.Location()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	trendCutoff := todayStart.AddDate(0, 0, -(trendDays - 1)).Unix()
+	fileCutoff := cutoff
+	if fileCutoff > 0 && trendCutoff < fileCutoff {
+		fileCutoff = trendCutoff
+	}
 
 	entries, err := os.ReadDir(s.convDir)
 	if err != nil {
@@ -500,7 +579,7 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 			}
 			size += walInfo.Size()
 		}
-		if cutoff > 0 && modTime.Unix() < cutoff {
+		if fileCutoff > 0 && modTime.Unix() < fileCutoff {
 			continue
 		}
 		jobs = append(jobs, dbJob{
@@ -560,10 +639,29 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 	summaries := loadSummaryMap(s.summaryDB)
 	byModel := map[string]*BucketStats{}
 	bySession := map[string]*SessionRow{}
+	byWorkspace := map[string]*WorkspaceRow{}
+	wsSeenConv := map[string]map[string]bool{}
+
+	// Daily trend buckets (7d for Today/7Days, 14d for All)
+	dayIndex := map[string]int{}
+	daily := make([]DayBucket, trendDays)
+	for i := 0; i < trendDays; i++ {
+		d := todayStart.AddDate(0, 0, -(trendDays - 1 - i))
+		key := d.Format("2006-01-02")
+		daily[i] = DayBucket{Date: d.Format("01-02")}
+		dayIndex[key] = i
+	}
 
 	for r := range resCh {
 		rootID := resolveRootFromMap(r.id, summaries)
 		for _, rec := range r.records {
+			if rec.Timestamp > 0 {
+				dayKey := time.Unix(rec.Timestamp, 0).In(loc).Format("2006-01-02")
+				if idx, ok := dayIndex[dayKey]; ok {
+					daily[idx].Tokens += rec.Input + rec.CacheRead + rec.CacheWrite + rec.Output
+					daily[idx].Calls++
+				}
+			}
 			if cutoff > 0 && rec.Timestamp < cutoff {
 				continue
 			}
@@ -577,22 +675,41 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 
 			sr, ok := bySession[rootID]
 			if !ok {
-				title := summaries[rootID].title
+				info := summaries[rootID]
+				title := info.title
 				if title == "" {
 					title = rootID[:8]
 				}
-				sr = &SessionRow{ConvID: rootID, Title: title}
+				ws := info.workspace
+				if ws == "" {
+					ws = "-"
+				}
+				sr = &SessionRow{ConvID: rootID, Title: title, Workspace: ws}
 				bySession[rootID] = sr
 			}
 			sr.Stats.Add(rec)
 			if rec.Timestamp > sr.LastAt.Unix() {
 				sr.LastAt = time.Unix(rec.Timestamp, 0)
 			}
+
+			wsKey := sr.Workspace
+			wr, ok := byWorkspace[wsKey]
+			if !ok {
+				wr = &WorkspaceRow{Workspace: wsKey}
+				byWorkspace[wsKey] = wr
+				wsSeenConv[wsKey] = map[string]bool{}
+			}
+			if !wsSeenConv[wsKey][rootID] {
+				wsSeenConv[wsKey][rootID] = true
+				wr.Sessions++
+			}
+			wr.Stats.Add(rec)
 		}
 	}
 
 	rep.ScannedDBs = len(jobs)
 	rep.ActiveConvs = len(bySession)
+	rep.Daily = daily
 
 	rep.ByModel = make([]ModelRow, 0, len(byModel))
 	for m, st := range byModel {
@@ -616,6 +733,18 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 			return ti > tj
 		}
 		return rep.BySession[i].LastAt.After(rep.BySession[j].LastAt)
+	})
+
+	rep.ByWorkspace = make([]WorkspaceRow, 0, len(byWorkspace))
+	for _, wr := range byWorkspace {
+		rep.ByWorkspace = append(rep.ByWorkspace, *wr)
+	}
+	sort.Slice(rep.ByWorkspace, func(i, j int) bool {
+		ti, tj := rep.ByWorkspace[i].Stats.TotalTokens(), rep.ByWorkspace[j].Stats.TotalTokens()
+		if ti != tj {
+			return ti > tj
+		}
+		return rep.ByWorkspace[i].Workspace < rep.ByWorkspace[j].Workspace
 	})
 
 	rep.ElapsedMs = time.Since(t0).Milliseconds()

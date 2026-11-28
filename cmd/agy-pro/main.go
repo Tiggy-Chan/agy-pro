@@ -601,6 +601,7 @@ func cmdUsage(args []string) int {
 	rk := usage.RangeToday
 	explicitRange := false
 	asJSON := false
+	byWorkspace := false
 	for _, a := range args {
 		switch a {
 		case "--today", "-1":
@@ -612,6 +613,8 @@ func cmdUsage(args []string) int {
 		case "--all", "-a":
 			rk = usage.RangeAll
 			explicitRange = true
+		case "--by-workspace", "--workspace", "-w":
+			byWorkspace = true
 		case "--json":
 			asJSON = true
 		case "-h", "--help":
@@ -671,6 +674,15 @@ func cmdUsage(args []string) int {
 		for _, sr := range rep.BySession {
 			sessList = append(sessList, jsonSession{ConvID: sr.ConvID, Title: sr.Title, Stats: toJB(sr.Stats)})
 		}
+		type jsonWorkspace struct {
+			Workspace string     `json:"workspace"`
+			Sessions  int        `json:"sessions"`
+			Stats     jsonBucket `json:"stats"`
+		}
+		wsList := make([]jsonWorkspace, 0, len(rep.ByWorkspace))
+		for _, wr := range rep.ByWorkspace {
+			wsList = append(wsList, jsonWorkspace{Workspace: wr.Workspace, Sessions: wr.Sessions, Stats: toJB(wr.Stats)})
+		}
 		rangeCode := "all"
 		if rk == usage.RangeToday {
 			rangeCode = "today"
@@ -685,6 +697,8 @@ func cmdUsage(args []string) int {
 			"active_sessions": rep.ActiveConvs,
 			"by_model":        models,
 			"by_session":      sessList,
+			"by_workspace":    wsList,
+			"daily":           rep.Daily,
 			"scanned_dbs":     rep.ScannedDBs,
 			"elapsed_ms":      rep.ElapsedMs,
 		})
@@ -747,6 +761,13 @@ func cmdUsage(args []string) int {
 
 		body.WriteString("  " + kpi1 + "\n")
 		body.WriteString("  " + kpi2 + "\n")
+		if spark, peakTok, peakDate := usage.RenderSparkline(rep.Daily); peakTok > 0 && len(rep.Daily) > 0 {
+			span := rep.Daily[0].Date + ".." + rep.Daily[len(rep.Daily)-1].Date
+			trendLine := ui.SHeadDim.Render(i18n.T("usage.trend", len(rep.Daily))) +
+				ui.SAccentB.Render(spark) + "  " +
+				ui.SDim.Render(fmt.Sprintf("%s · peak %s (%s)", span, usage.FmtTokens(peakTok), peakDate))
+			body.WriteString("  " + trendLine + "\n")
+		}
 		body.WriteString(ui.Hairline(innerW) + "\n")
 
 		displayModels := usage.RollupModels(rep.ByModel, 6, func(n int) string {
@@ -798,7 +819,35 @@ func cmdUsage(args []string) int {
 		}
 		body.WriteByte('\n')
 
-		if len(rep.BySession) > 0 {
+		if byWorkspace && len(rep.ByWorkspace) > 0 {
+			body.WriteString(ui.Hairline(innerW) + "\n")
+			maxW := 8
+			if len(rep.ByWorkspace) < maxW {
+				maxW = len(rep.ByWorkspace)
+			}
+			wsMaxW := innerW - 42
+			if wsMaxW < 18 {
+				wsMaxW = 18
+			}
+			var wRows [][]string
+			for i := 0; i < maxW; i++ {
+				wr := rep.ByWorkspace[i]
+				wRows = append(wRows, []string{
+					ui.SHeadDim.Render(ui.Truncate(wr.Workspace, wsMaxW)),
+					ui.SDim.Render(fmt.Sprintf("%d", wr.Sessions)),
+					ui.SDim.Render(i18n.T("usage.calls_short", wr.Stats.Calls)),
+					ui.SBold.Render(usage.FmtTokens(wr.Stats.TotalTokens())),
+					ui.SGood.Render(fmt.Sprintf("%.0f%%", wr.Stats.CacheHitPct())),
+					ui.SDim.Render(usage.FmtTokens(wr.Stats.Output)),
+				})
+			}
+			body.WriteString(ui.RenderTable(
+				[]string{"WORKSPACE", "SESS", "CALLS", "TOTAL", "HIT%", "OUTPUT"},
+				wRows,
+				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight},
+				innerW, 0,
+			))
+		} else if len(rep.BySession) > 0 {
 			body.WriteString(ui.Hairline(innerW) + "\n")
 			maxSess := 5
 			if len(rep.BySession) < maxSess {

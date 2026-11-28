@@ -67,11 +67,12 @@ type model struct {
 	liveMeta      map[string]vault.LiveSession
 	sessCursor    int
 	sessOffset    int
-	usageScanner  *usage.Scanner
-	usageRange    usage.RangeKind
-	usageReport   *usage.Report
-	usageLoading  bool
-	usageCursor   int
+	usageScanner     *usage.Scanner
+	usageRange       usage.RangeKind
+	usageReport      *usage.Report
+	usageLoading     bool
+	usageCursor      int
+	usageByWorkspace bool
 	homeDir       string
 	width         int
 	height        int
@@ -485,6 +486,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.toast = i18n.T("ui.toast.usage_scanning")
 				m.toastStyle = ui.SHeadDim
 				return m, scanUsageCmd(m.usageScanner, m.usageRange, true, true)
+			case "v":
+				m.usageByWorkspace = !m.usageByWorkspace
+				if m.usageByWorkspace {
+					m.toast = i18n.T("ui.toast.usage_ws")
+				} else {
+					m.toast = i18n.T("ui.toast.usage_sess")
+				}
+				m.toastStyle = ui.SHeadDim
+				return m, nil
 			case "up", "k":
 				if m.usageCursor > 0 {
 					m.usageCursor--
@@ -1010,6 +1020,7 @@ func (m model) View() string {
 		keys = []string{
 			ui.KeyHint("tab/1-3", i18n.T("ui.key.tabs")),
 			ui.KeyHint("←/→/t", i18n.T("ui.key.range")),
+			ui.KeyHint("v", i18n.T("ui.key.usage_view")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.pick_sess")),
 			ui.KeyHint("enter", i18n.T("ui.key.resume_cur")),
 			ui.KeyHint("ctrl+n", i18n.T("ui.key.resume_next")),
