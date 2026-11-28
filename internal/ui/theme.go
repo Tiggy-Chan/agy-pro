@@ -265,3 +265,34 @@ func DisplayEmail(email string, masked bool) string {
 	}
 	return MaskEmail(email)
 }
+
+func pxColor(hex, s string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)).Render(s)
+}
+
+// PixelLogoLines returns agy-pro's 5-row x 15-col original Dual-Track Hot-Swap A pixel emblem.
+func PixelLogoLines() []string {
+	return []string{
+		"     " + pxColor("#FF8A4C", "██") + " " + pxColor("#2DF2A4", "██") + "     ",
+		"    " + pxColor("#F25C2A", "███") + " " + pxColor("#1CE08E", "███") + "    ",
+		"   " + pxColor("#E84C22", "███") + pxColor("#FFFFFF", "▄█▀") + pxColor("#10C97E", "███") + "   ",
+		"  " + pxColor("#D93D1A", "███") + " " + pxColor("#FFE08A", "▀█▄") + " " + pxColor("#0BA86A", "███") + "  ",
+		" " + pxColor("#C93514", "███") + "       " + pxColor("#08915B", "███") + " ",
+	}
+}
+
+// RenderLogoBanner renders the 5-row pixel logo on the left beside up to 5 lines of text on the right.
+func RenderLogoBanner(rightLines []string) string {
+	logo := PixelLogoLines()
+	var b strings.Builder
+	for i, l := range logo {
+		b.WriteString("  " + l)
+		if i < len(rightLines) && rightLines[i] != "" {
+			b.WriteString("    " + rightLines[i])
+		}
+		if i < len(logo)-1 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
