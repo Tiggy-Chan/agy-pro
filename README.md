@@ -21,7 +21,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.svg" width="880" alt="agy-pro interactive TUI dashboard cycling Pool, Open Sessions, and Token Usage views" />
+  <img src="docs/assets/demo-seamless.svg" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap with zero process restart and live high-context tab badge" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/demo.svg" width="880" alt="agy-pro interactive 3-tab TUI dashboard cycling Pool, Open Sessions (STEPS/CMP/CTX), and Token Usage (7d sparkline & workspace breakdown)" />
 </p>
 
 **agy-pro** is a pure-Go, single-binary, native multi-account wrapper for Google's Antigravity CLI (`agy`). It hands the real TTY directly to your locally installed `agy` binary — zero second-layer PTY wrapper, zero forced model overrides, zero OS trust-store or dotfiles mutations — and silently hot-swaps exhausted accounts mid-turn without interrupting running tasks.
@@ -30,7 +34,7 @@
 
 ## Key Features
 
-- **Single Static Binary (Zero CGO)**: Prebuilt binaries for Linux, macOS, and Windows (`amd64` / `arm64`, PowerShell, CMD, and Windows Terminal) with one-line SHA-256 verified installers. Local commands (`status`, `usage`, `use`, `next`) finish in `< 5ms` with ~4 MB RSS.
+- **Single Static Binary (Zero CGO)**: Prebuilt binaries for Linux, macOS, and Windows (`amd64` / `arm64`, PowerShell, CMD, and Windows Terminal) via **Homebrew**, **Scoop**, SHA-256 one-line installers, and built-in **`agy-pro update`** self-updater. Local commands (`status`, `search`, `usage`, `use`, `next`) finish in `< 5ms` with ~4 MB RSS.
 - **Isolated Account Vault**: Stored under `~/.local/state/agy-pro/` (`%LOCALAPPDATA%\agy-pro\` on Windows) using official `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (no system Keychain writes, no `SSH_CONNECTION` spoofing). Auto-detects official `agy` (including `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows) and supports zero-arg `agy-pro auth import` to onboard your existing active login immediately.
 - **Seamless Zero-Interruption 429 Hot-Swap (Default Across All Platforms) + `--resume` Safety Net**:
   - Strict **drain** rotation (exhausts one account's 5h/7d pool before advancing; never bounces back) with configurable proactive reserve switching (`agy-pro config reserve 10` or `--reserve 10`).
@@ -48,9 +52,6 @@
   - **Storage Audit & Safe Clean (`agy-pro clean [--apply]`)**: Read-only disk breakdown (`conversations` / `brain` / `log`), heaviest sessions leaderboard, and safe pruning of logs >7d & orphan brain dirs.
   - **Dynamic Keep Awake + Smart Notifications + Live Tab Titles**: Prevents OS idle sleep *only* while `RUNNING` (`caffeinate` / Win32 `SetThreadExecutionState` / `systemd-inhibit`), sends desktop alerts on >=30s completion, 429 failover, or unattended approval/question gates (`⏸`), and syncs live tab titles with spinner, `⏸` waiting indicator, and `[82%]` high-context watermark badge.
 - **Privacy Mask Mode for Demos & Screenshots**: Pass `--mask`, set `AGY_PRO_MASK=1`, or press `m` live inside `agy-pro ui` to obscure account emails (`al***@gmail.com`) across every CLI table, TUI view, and launch banner.
-- **Live Terminal Tab Title & Desktop Notifications**:
-  - Syncs live session title (including in-session `/rename`) and run state (`⠋` working / `✦` idle / `↻` switching) to the terminal tab via atomic OSC 0 without PTY interception, clearing/restoring your original tab title on exit (`AGY_PRO_NO_TITLE=1` to disable).
-  - Sends non-blocking desktop notifications (`notify-send` on Linux / `osascript` on macOS / WinRT Toast on Windows, silent on headless SSH) when a long turn (`>= 30s`) completes or on 429 failover (`agy-pro config notify on|off`).
 - **Zero-Dotfile Default Auto-Compact (90%) & CJK OSC-8 Guard**:
   - Defaults `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%` strictly on child `agy` processes (zero `~/.bashrc`/`~/.zshrc` or Windows `HKCU\Environment` edits unless you explicitly pass `--sync-shell`).
   - Defaults `AGY_CLI_FORCE_OSC8=0` (overridable via `AGY_CLI_FORCE_OSC8=1`) to prevent native `agy`'s un-escaped UTF-8 OSC-8 `0x9C`/`0x8D` Reverse Index cursor-up ghosting on CJK file paths.
@@ -62,6 +63,22 @@
 ## Install & Quick Start
 
 **Prerequisites**: Official `agy` CLI installed locally (no Go toolchain required for prebuilt releases).
+
+**Homebrew (macOS & Linux — Recommended)**:
+
+```bash
+brew install Tiggy-Chan/tap/agy-pro
+```
+
+**Scoop (Windows PowerShell — Recommended)**:
+
+```powershell
+scoop bucket add tiggy-chan https://github.com/Tiggy-Chan/scoop-bucket
+scoop install agy-pro
+```
+
+<details>
+<summary><strong>Direct SHA-256 Verified Installers (curl / PowerShell / CMD) &amp; Build from Source</strong></summary>
 
 **Linux / macOS** (downloads latest release, verifies SHA-256, installs to `~/.local/bin/agy-pro`):
 
@@ -81,8 +98,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-<details>
-<summary><strong>Build from Source (Go 1.26+)</strong></summary>
+**Build from Source (Go 1.26+)**:
 
 ```bash
 # Linux / macOS
@@ -99,6 +115,8 @@ go build -ldflags="-s -w" -o "%LOCALAPPDATA%\agy\bin\agy-pro.exe" .\cmd\agy-pro
 
 </details>
 
+Keep up to date anytime with `brew upgrade agy-pro`, `scoop update agy-pro`, or built-in SHA-256 verified self-update (`agy-pro update`).
+
 Then sign in 2+ Google accounts (or import your existing login) and launch:
 
 ```bash
@@ -110,7 +128,7 @@ agy-pro              # Launch native agy with default seamless 429 hot-swap
 
 ---
 
-## Core Commands (13)
+## Core Commands (14)
 
 ```bash
 agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
@@ -128,6 +146,7 @@ agy-pro use <keyword> [native agy flags...]    # Switch active account (launches
 agy-pro auth <login | import [path] | rm <id>> # Credential management (login, import current/file/dir, remove)
 agy-pro config [reserve | auto-compact | notify | awake | seamless | lang]
 agy-pro clean [--apply] [--json]               # Local agy disk audit & safe pruning of old logs (>7d) / orphan dirs
+agy-pro update [--check] [--version vX.Y.Z]    # Check & install latest GitHub Release (SHA-256 verified atomic replace)
 agy-pro doctor [--mask]                        # Environment isolation, upstream DB schema, disk & pool health check
 ```
 
@@ -147,6 +166,8 @@ agy-pro doctor [--mask]                        # Environment isolation, upstream
 | `AGY_PRO_RESUME_PROMPT` | Override the auto-resume prompt sent after 429 failover (default `continue`) |
 | `AGY_PRO_LANG` | Override UI/CLI language (`en` / `zh`) |
 | `AGY_PRO_NO_TITLE=1` | Disable OSC 0 live terminal tab title synchronization |
+| `AGY_PRO_NO_AWAKE=1` | Disable dynamic Keep Awake sleep guard while `RUNNING` |
+| `AGY_PRO_NO_NOTIFY=1` | Disable desktop notifications for completion, approval wait & 429 failover |
 | `AGY_PRO_STATE_DIR` | Override isolated account vault directory (default `~/.local/state/agy-pro` or `%LOCALAPPDATA%\agy-pro`) |
 | `AGY_CLI_FORCE_OSC8=1` | Re-enable native `agy` OSC-8 terminal hyperlinks (disabled by default to guard CJK paths) |
 
