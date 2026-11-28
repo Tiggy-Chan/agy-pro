@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -63,10 +65,12 @@ type model struct {
 	tab           int
 	showAllSess   bool
 	openCount     int
-	sessionsList  []sessions.Session
-	liveMeta      map[string]vault.LiveSession
-	sessCursor    int
-	sessOffset    int
+	sessionsList     []sessions.Session
+	liveMeta         map[string]vault.LiveSession
+	sessCursor       int
+	sessOffset       int
+	showSessFiles    bool
+	sessFilesCache   map[string]sessions.SessionArtifacts
 	usageScanner     *usage.Scanner
 	usageRange       usage.RangeKind
 	usageReport      *usage.Report
@@ -552,6 +556,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.showAllSess = !m.showAllSess
 				m.sessCursor = 0
 				m.sessOffset = 0
+				m.showSessFiles = false
 				m.reloadSessions()
 				if m.showAllSess {
 					m.toast = i18n.T("ui.toast.scope_all")
@@ -559,6 +564,43 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.toast = i18n.T("ui.toast.scope_open")
 				}
 				m.toastStyle = ui.SHeadDim
+				return m, nil
+			case "f":
+				if len(m.sessionsList) > 0 {
+					m.showSessFiles = !m.showSessFiles
+					if m.showSessFiles {
+						sel := m.sessionsList[m.sessCursor]
+						if m.sessFilesCache == nil {
+							m.sessFilesCache = map[string]sessions.SessionArtifacts{}
+						}
+						if art, err := sessions.InspectSessionFiles("", sel.ID); err == nil {
+							m.sessFilesCache[sel.ID] = art
+						}
+					}
+				}
+				return m, nil
+			case "e":
+				if len(m.sessionsList) > 0 {
+					sel := m.sessionsList[m.sessCursor]
+					md, err := sessions.ExportMarkdown("", sel.ID, sel, false)
+					if err != nil {
+						m.toast = fmt.Sprintf("! %v", err)
+						m.toastStyle = ui.SAmber
+						return m, nil
+					}
+					shortID := sel.ID
+					if len(shortID) > 8 {
+						shortID = shortID[:8]
+					}
+					outFile := fmt.Sprintf("agy-session-%s.md", shortID)
+					if werr := os.WriteFile(outFile, []byte(md), 0o644); werr != nil {
+						m.toast = fmt.Sprintf("! %v", werr)
+						m.toastStyle = ui.SRed
+						return m, nil
+					}
+					m.toast = i18n.T("ui.toast.exported", outFile)
+					m.toastStyle = ui.SGood
+				}
 				return m, nil
 			case "enter":
 				if len(m.sessionsList) > 0 {
@@ -1033,6 +1075,8 @@ func (m model) View() string {
 			ui.KeyHint("tab/1-3", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("a", i18n.T("ui.key.scope_open_hist")),
+			ui.KeyHint("f", i18n.T("ui.key.sess_files")),
+			ui.KeyHint("e", i18n.T("ui.key.sess_export")),
 			ui.KeyHint("enter", i18n.T("ui.key.resume_cur")),
 			ui.KeyHint("ctrl+n", i18n.T("ui.key.resume_next")),
 			ui.KeyHint("r", i18n.T("ui.key.refresh")),
@@ -1282,7 +1326,49 @@ func (m model) renderSessionsBody(innerW int) string {
 	}
 	line2 := ui.SHeadDim.Render(i18n.T("ui.sessions.detail_preview")) + ui.SDim.Render(ui.Truncate(prev, innerW-8))
 	b.WriteString(line1 + "\n" + lineStats + "\n" + line2)
-	return b.String()
+
+	if m.showSessFiles {
+		art, ok := m.sessFilesCache[sel.ID]
+		if !ok {
+			if loaded, err := sessions.InspectSessionFiles("", sel.ID); err == nil {
+				art = loaded
+			}
+		}
+		b.WriteString("\n" + ui.Hairline(innerW) + "\n")
+		var mod []sessions.TouchedFile
+		for _, tf := range art.TouchedFiles {
+			if tf.Modified() {
+				mod = append(mod, tf)
+			}
+		}
+		b.WriteString(ui.SHead.Render(i18n.T("ui.sessions.files_panel", len(mod), len(art.Artifacts))) + "\n")
+		if len(mod) == 0 && len(art.Artifacts) == 0 {
+			b.WriteString("  " + ui.SDim.Render(i18n.T("export.files_empty")))
+		} else {
+			maxShow := 6
+			if len(mod) < maxShow {
+				maxShow = len(mod)
+			}
+			for i := 0; i < maxShow; i++ {
+				tf := mod[i]
+				disp := tf.Path
+				if m.homeDir != "" && strings.HasPrefix(disp, m.homeDir+string(os.PathSeparator)) {
+					disp = "~" + disp[len(m.homeDir):]
+				}
+				b.WriteString(fmt.Sprintf("  %s %s %s\n",
+					ui.SGood.Render("M"),
+					ui.Truncate(disp, innerW-22),
+					ui.SDim.Render(fmt.Sprintf("(%de/%dw)", tf.Edits, tf.Writes))))
+			}
+			if len(mod) > maxShow {
+				b.WriteString("  " + ui.SDim.Render(fmt.Sprintf("… +%d more", len(mod)-maxShow)) + "\n")
+			}
+			for i := 0; i < len(art.Artifacts) && i < 3; i++ {
+				b.WriteString("  " + ui.SAccent.Render("✦ ") + filepath.Base(art.Artifacts[i]) + "\n")
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func (m model) renderDetailStrip(email string, now float64, width int) string {

@@ -33,6 +33,7 @@ var validSubcommands = []string{
 	"clean",
 	"config",
 	"doctor",
+	"export",
 	"help",
 	"history",
 	"next",
@@ -62,6 +63,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro resume [ID] [flags]", i18n.T("help.cmd.resume")))
 	b.WriteString(cmdLine("agy-pro search <query>", i18n.T("help.cmd.search")))
 	b.WriteString(cmdLine("agy-pro history [query]", i18n.T("help.cmd.history")))
+	b.WriteString(cmdLine("agy-pro export [ID] [--files]", i18n.T("help.cmd.export")))
 	b.WriteString(cmdLine("agy-pro next [flags...]", i18n.T("help.cmd.next")))
 	b.WriteString(cmdLine("agy-pro use <acct> [flags]", i18n.T("help.cmd.use")))
 	b.WriteString(cmdLine("agy-pro auth <login|import|rm>", i18n.T("help.cmd.auth")))
@@ -2121,6 +2123,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdSearch(rest)
 	case "history":
 		return cmdHistory(v, rest)
+	case "export":
+		return cmdExport(rest)
 	case "next":
 		if len(rest) == 1 && (rest[0] == "-h" || rest[0] == "--help") {
 			fmt.Println(i18n.T("next.usage"))
