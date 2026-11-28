@@ -942,6 +942,14 @@ func cmdConfig(v *vault.Vault, args []string) int {
 			ui.SHeadDim.Render("notify"),
 			ui.SBold.Render(notifyDisp),
 			ui.SDim.Render(i18n.T("config.desc.notify")))
+		awakeDisp := "on"
+		if st.AwakeDisabled {
+			awakeDisp = "off"
+		}
+		fmt.Printf("%s         %s  %s\n",
+			ui.SHeadDim.Render("awake"),
+			ui.SBold.Render(awakeDisp),
+			ui.SDim.Render(i18n.T("config.desc.awake")))
 		seamlessDisp := "on"
 		if st.SeamlessDisabled {
 			seamlessDisp = "off"
@@ -1018,6 +1026,28 @@ func cmdConfig(v *vault.Vault, args []string) int {
 			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.notify_off"))
 		} else {
 			fmt.Printf("%s %s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.notify_on"), ui.SDim.Render(i18n.T("config.ok.notify_on_hint")))
+		}
+		return 0
+	}
+	if args[0] == "awake" && len(args) == 2 {
+		low := strings.ToLower(strings.TrimSpace(args[1]))
+		var disabled bool
+		switch low {
+		case "on", "true", "1":
+			disabled = false
+		case "off", "false", "0":
+			disabled = true
+		default:
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("config.err.awake"))
+			return 2
+		}
+		_ = v.UpdateState(func(s *vault.State) {
+			s.AwakeDisabled = disabled
+		})
+		if disabled {
+			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.awake_off"))
+		} else {
+			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.awake_on"))
 		}
 		return 0
 	}
@@ -1752,6 +1782,7 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 				InitialConvID:     convID,
 				CustomTitle:       opts.title,
 				NotifyEnabled:     !st.NotifyDisabled,
+				KeepAwakeEnabled:  !st.AwakeDisabled,
 				ReleaseLaunchLock: releaseLaunch,
 				OnConvChange:      writeLive,
 			}, acct, opts.autoSwitch, agyEnv)

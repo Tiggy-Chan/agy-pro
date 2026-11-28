@@ -98,6 +98,7 @@ type InteractiveOptions struct {
 	InitialConvID     string
 	CustomTitle       string
 	NotifyEnabled     bool
+	KeepAwakeEnabled  bool
 	ReleaseLaunchLock func()
 	OnConvChange      func(convID string)
 }
@@ -453,11 +454,14 @@ func RunInteractiveOnce(
 	defer metaReader.Close()
 
 	notifier := NewNotifier(opts.NotifyEnabled, DefaultNotifyMinDuration)
+	awakeGuard := NewAwakeGuard(opts.KeepAwakeEnabled)
+	defer awakeGuard.Close()
 	titleSync := NewTabTitleSync(os.Stdout, guard.IsTTY(), opts.CustomTitle, filepath.Base(cwd))
 	if opts.InitialConvID != "" {
 		if meta, ok := metaReader.Lookup(opts.InitialConvID); ok {
 			titleSync.Update(meta.Title, meta.Preview, meta.Running)
 			notifier.Observe(titleSync.CurrentTitle(), meta.Running, time.Now())
+			awakeGuard.SetActive(meta.Running)
 		}
 	}
 	titleSync.Start()
@@ -601,6 +605,7 @@ loop:
 				if meta, ok := metaReader.Lookup(convID); ok {
 					titleSync.Update(meta.Title, meta.Preview, meta.Running)
 					notifier.Observe(titleSync.CurrentTitle(), meta.Running, time.Now())
+					awakeGuard.SetActive(meta.Running)
 				}
 			}
 			// Fast path: agy logged a fatal turn-ending `agent executor error: ... (ResourceExhausted, HTTP 429)`
