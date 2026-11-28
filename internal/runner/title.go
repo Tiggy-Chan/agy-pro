@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -20,10 +21,11 @@ const (
 var tabSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const (
-	tabIdlePrefix      = "✦"
-	tabWaitingPrefix   = "⏸"
-	tabSwitchingPrefix = "↻"
-	tabTitleMaxCols    = 28
+	tabIdlePrefix         = "✦"
+	tabWaitingPrefix      = "⏸"
+	tabSwitchingPrefix    = "↻"
+	tabTitleMaxCols       = 28
+	tabHighContextMinPct  = 75
 )
 
 // TabTitleSync updates the terminal window/tab title via OSC 0 (\x1b]0;...\x07)
@@ -38,6 +40,7 @@ type TabTitleSync struct {
 	hasBaseline   bool
 	currentTitle  string
 	state         TabState
+	contextPct    int
 	frame         int
 	lastEmitted   string
 }
@@ -183,6 +186,40 @@ func (s *TabTitleSync) OnConversationSwitch() {
 	s.customTitle = ""
 	s.hasBaseline = false
 	s.baselineDB = ""
+	s.contextPct = 0
+}
+
+// ContextWindowForModel returns the approximate context window size for common agy models.
+func ContextWindowForModel(model string) int64 {
+	low := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(low, "claude") && !strings.Contains(low, "1m") {
+		return 200_000
+	}
+	return 1_000_000
+}
+
+// SetContext updates the live context utilization percentage for the terminal tab badge.
+// Percentages below 75% emit zero suffix to keep tab titles clean and uncluttered.
+func (s *TabTitleSync) SetContext(tokens int64, model string) {
+	if s == nil || !s.enabled {
+		return
+	}
+	pct := 0
+	if tokens > 0 {
+		win := ContextWindowForModel(model)
+		pct = int(tokens * 100 / win)
+		if pct > 99 {
+			pct = 99
+		}
+	}
+	if pct < tabHighContextMinPct {
+		pct = 0
+	}
+	if pct == s.contextPct {
+		return
+	}
+	s.contextPct = pct
+	s.emitIfChanged()
 }
 
 // SetSwitching displays a brief account-switch indicator during 429 failover.
@@ -209,15 +246,24 @@ func (s *TabTitleSync) formatted() string {
 	if title == "" {
 		title = s.fallbackTitle
 	}
+	suffix := ""
+	if s.contextPct >= tabHighContextMinPct && s.state != TabSwitching {
+		suffix = fmt.Sprintf(" [%d%%]", s.contextPct)
+		maxTitle := tabTitleMaxCols - len(suffix)
+		if maxTitle < 12 {
+			maxTitle = 12
+		}
+		title = ui.Truncate(title, maxTitle)
+	}
 	switch s.state {
 	case TabRunning:
-		return tabSpinnerFrames[s.frame%len(tabSpinnerFrames)] + " " + title
+		return tabSpinnerFrames[s.frame%len(tabSpinnerFrames)] + " " + title + suffix
 	case TabWaiting:
-		return tabWaitingPrefix + " " + title
+		return tabWaitingPrefix + " " + title + suffix
 	case TabSwitching:
 		return tabSwitchingPrefix + " " + title
 	default:
-		return tabIdlePrefix + " " + title
+		return tabIdlePrefix + " " + title + suffix
 	}
 }
 

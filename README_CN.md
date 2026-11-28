@@ -39,9 +39,14 @@
   - 通过脱离 TTY 的官方 `agy --print /usage` 并发探测全部账号的 Gemini + Claude/GPT 双池 5h/7d 实时额度与精准重置时间（100% 与官方一致，并顺带静默续签过期 OAuth token）。
 - **三合一交互式终端面板（`agy-pro ui`）+ 独立 `agy-pro usage` 命令**：
   - **号池（`1`）**：双池额度条（支持多账号自动分页滚动）、按 `J`/`K` 调序、`+/-` 调水位线、`[/]/a` 调压缩阈值、`l`/`d` 登录与移除、`m` 一键隐私打码、`g` 实时切语言。
-  - **当前打开（`2`）**：基于官方 `~/.gemini/antigravity-cli/presence/*.lock` 的非阻塞内核文件锁探测（Unix `flock` / Windows `LockFileEx`），`< 0.5ms` 精准识别本机当前真实打开的所有 `agy` 终端（同时兼容 `agy-pro` 与裸 `agy`，附带实时账号与 TTY 信息）；按 `a` 可切换「仅打开 / 含历史」（自动隐藏 0 步空壳历史并将打开中窗口置顶）。
-  - **用量统计（`3` / `agy-pro usage`）**：只读并发扫描本地 `conversations/*.db`（关联单次调用精确时间戳并归并子代理），按**今日 / 近 7 天 / 全部**统计精确 **总计 / 未缓存输入 / 缓存读 / 命中率 / 输出 / 思考占比**，按模型（含 `TOTAL` 列与尾项汇总）及 Top 消耗会话排行；支持独立命令行 `agy-pro usage [--today|--7d|--all] [--json]`，或在 TUI 内 `Enter`/`Ctrl+N` 直接续聊。
-- **交互式会话选择器（`agy-pro resume`）**：纯 Go 只读检索 `conversation_summaries.db`（对标 `claude --resume`），自动隐藏 0 步空占位记录，默认当前目录、`Tab` 切全部目录、直接打字实时搜索、`Enter` 当前号恢复、`Ctrl+N` 下个号恢复。
+  - **当前打开（`2`）**：基于官方 `~/.gemini/antigravity-cli/presence/*.lock` 非阻塞内核锁 `< 0.5ms` 精准探测本机真实打开的所有 `agy` 终端，展示实时账号、TTY、步数、**压缩次数（`CMP`）**、**实时上下文占用（`CTX`）**与底部完整画像（对话轮数 / 模型 / 子代理 / 占盘）。支持 `a` 切仅打开/历史、`f` 查看改动文件与产物、`e` 一键导出纯净 Markdown。
+  - **用量统计（`3` / `agy-pro usage`）**：只读并发扫描本地 `conversations/*.db`，顶部展示 **7/14 天每日消耗 Unicode 趋势图（`▁▂▃▄▅▆▇█`）**，支持按 `v` 或 `--by-workspace` 切换「Top 会话 ↔ 按项目仓库排行」。
+- **Antigravity 桌面端能力下放终端（零入侵纯外骨骼）**：
+  - **FTS5 全历史正文检索（`agy-pro search` & `resume` 内 `Ctrl+F`）**：直连官方只读 `conversations_fts` 倒排索引，`< 5ms` 搜遍全部历史提问与回复正文并高亮上下文片段。
+  - **跨项目全局 Prompt 历史搜索（`agy-pro history`）**：模糊检索 `~/.gemini/antigravity-cli/history.jsonl`，`Enter` 一键复制剪贴板、`Ctrl+R` 直达原会话。
+  - **改动文件透视与 Markdown 导出（`agy-pro export [ID] [--files]`）**：平替桌面端右侧 Files Changed / Artifacts 面板，一键归档纯净对话复盘稿。
+  - **本地磁盘占用审计与安全瘦身（`agy-pro clean [--apply]`）**：默认只读体检 `conversations` / `brain` / `log` 占盘与最重会话排行，`--apply` 仅清理 7 天前旧日志与孤立目录。
+  - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
 - **实时终端标签页标题 & 长任务桌面通知**：
   - 无入侵通过原子 OSC 0 同步会话名（实时响应对话内 `/rename`）与状态（`⠋` 工作中 / `✦` 就绪 / `↻` 切号中），退出自动清空/还原原标签页标题（`AGY_PRO_NO_TITLE=1` 可关闭）。
@@ -104,21 +109,25 @@ agy-pro              # 直接启动原生 agy，默认零中断静默热切（--
 
 ---
 
-## 核心命令（9 个）
+## 核心命令（13 个）
 
 ```bash
 agy-pro                                        # 秒开原生 agy（默认零中断静默热切，--resume 自动兜底）
 agy-pro -- <agy原生参数...>                     # POSIX 显式透传全部原生参数给 agy（如 --dangerously-skip-permissions）
 
-agy-pro ui [--mask]                            # 三视图交互面板（Tab/1-3 切视图，m 打码，g 切语言）
+agy-pro ui [--mask]                            # 三视图交互面板（Tab/1-3 切视图，f 看改动文件，e 导 MD，v 切项目用量，m 打码）
 agy-pro status [-r] [--active] [--reset]       # <5ms 双池看板（-r 联网刷新、--reset 清冷却、--mask 打码、--json）
-agy-pro usage [--today|--7d|--all] [--json]    # 本地 Token 用量汇总看板（按模型与 Top 会话统计）
-agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + 实时搜索 + Enter/Ctrl+N 恢复）
+agy-pro usage [--today|--7d|--all] [-w|--json] # 本地 Token 用量、7/14 天趋势图与按项目目录汇总
+agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + Ctrl+F FTS5 全文 + Enter/Ctrl+N）
+agy-pro search <关键词> [--cwd] [--json]        # <5ms 全历史对话正文 FTS5 检索与高亮命中片段
+agy-pro history [关键词] [--cwd] [--plain]      # 跨项目全局 Prompt 历史模糊搜索（Enter 复制，Ctrl+R 跳原会话）
+agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单
 agy-pro next [agy原生参数...]                  # 切到下个可用账号；带参数时直接按新号启动 agy
 agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；带参数时直接按该号启动 agy
 agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）
-agy-pro config [reserve <0-50> | auto-compact <90%|800K|off> [--sync-shell] | notify <on|off> | seamless <on|off> | lang <auto|en|zh>]
-agy-pro doctor [--mask]                        # 运行环境隔离、上游数据库契约与号池凭据健康体检
+agy-pro config [reserve | auto-compact | notify | awake | seamless | lang]
+agy-pro clean [--apply] [--json]               # 本地 agy 磁盘占用审计与安全清理（7天前旧日志与孤立目录）
+agy-pro doctor [--mask]                        # 运行环境隔离、上游数据库契约、磁盘占用与号池健康体检
 ```
 
 <details>

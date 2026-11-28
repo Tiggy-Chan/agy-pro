@@ -39,9 +39,14 @@
   - Queries Gemini + Claude/GPT 5h/7d pools concurrently across all accounts via detached official `agy --print /usage` (100% upstream parity + automatic silent OAuth token renewal).
 - **3-in-1 Interactive Dashboard (`agy-pro ui`) & Standalone `agy-pro usage`**:
   - **Pool (`1`)**: Live dual-pool quota bars with vertical pagination for large pools, drain priority reordering (`J`/`K`), reserve & Auto-compact tuning (`+/-`, `[/]/a`), login/remove (`l`/`d`), privacy email masking (`m`), and instant language toggle (`g`).
-  - **Open Sessions (`2`)**: Detects truly open `agy` terminals on this machine in `< 0.5ms` via non-blocking kernel locks (`flock` on Unix / `LockFileEx` on Windows) over `~/.gemini/antigravity-cli/presence/*.lock` (covers both `agy-pro` and bare `agy`, plus live account & TTY display). Press `a` to toggle open-only vs. full history (hiding empty 0-step shells while keeping open windows pinned on top).
-  - **Token Usage (`3` / `agy-pro usage`)**: Read-only parallel scanner over local `conversations/*.db` (`gen_metadata` + call-level step timestamps, rolling subagents up to parent sessions) showing exact per-model (`TOTAL / Input / Cache Read / Hit% / Output`, with automatic tail rollup) and Top-session token breakdown across **Today / 7 Days / All** (`--today` / `--7d` / `--all` / `--json`), with `Enter` / `Ctrl+N` in TUI to resume any session directly.
-- **Interactive Session Picker (`agy-pro resume`)**: Pure-Go read-only SQLite picker (like `claude --resume`) that hides empty 0-step placeholders, defaults to the current directory, supports `Tab` CWD/All toggle, live multi-term search, `Enter` (current account) and `Ctrl+N` (next account) resume.
+  - **Open Sessions (`2`)**: Detects truly open `agy` terminals on this machine in `< 0.5ms` via non-blocking kernel locks (`flock` on Unix / `LockFileEx` on Windows) over `~/.gemini/antigravity-cli/presence/*.lock`, displaying live account, TTY, steps, **compaction count (`CMP`)**, **live context window size (`CTX`)**, and a rich session health strip (`turns`, `model`, `subagents`, `disk`). Press `a` for open/history, `f` to inspect modified files & artifacts, and `e` to export clean Markdown.
+  - **Token Usage (`3` / `agy-pro usage`)**: Read-only parallel scanner over local `conversations/*.db` showing a **7d/14d daily Unicode sparkline trend (`▁▂▃▄▅▆▇█`)**, exact per-model breakdown, and **`v` / `--by-workspace`** toggle between Top Sessions and per-repository bills across **Today / 7 Days / All**.
+- **Desktop App Parity in the Terminal**:
+  - **FTS5 Full-Text Search (`agy-pro search` & `Ctrl+F` in `agy-pro resume`)**: Queries official `agy`'s read-only `conversations_fts` index in `< 5ms` across all historical user prompts and AI replies with highlighted snippets.
+  - **Global Prompt History (`agy-pro history`)**: Fuzzy-search `~/.gemini/antigravity-cli/history.jsonl` across all projects — `Enter` copies to clipboard, `Ctrl+R` resumes the original session.
+  - **Markdown Export & Files Changed (`agy-pro export [ID] [--files]`)**: Inspect modified files & generated artifacts or archive any session into a clean Markdown transcript.
+  - **Storage Audit & Safe Clean (`agy-pro clean [--apply]`)**: Read-only disk breakdown (`conversations` / `brain` / `log`), heaviest sessions leaderboard, and safe pruning of logs >7d & orphan brain dirs.
+  - **Dynamic Keep Awake + Smart Notifications + Live Tab Titles**: Prevents OS idle sleep *only* while `RUNNING` (`caffeinate` / Win32 `SetThreadExecutionState` / `systemd-inhibit`), sends desktop alerts on >=30s completion, 429 failover, or unattended approval/question gates (`⏸`), and syncs live tab titles with spinner, `⏸` waiting indicator, and `[82%]` high-context watermark badge.
 - **Privacy Mask Mode for Demos & Screenshots**: Pass `--mask`, set `AGY_PRO_MASK=1`, or press `m` live inside `agy-pro ui` to obscure account emails (`al***@gmail.com`) across every CLI table, TUI view, and launch banner.
 - **Live Terminal Tab Title & Desktop Notifications**:
   - Syncs live session title (including in-session `/rename`) and run state (`⠋` working / `✦` idle / `↻` switching) to the terminal tab via atomic OSC 0 without PTY interception, clearing/restoring your original tab title on exit (`AGY_PRO_NO_TITLE=1` to disable).
@@ -105,7 +110,7 @@ agy-pro              # Launch native agy with default seamless 429 hot-swap
 
 ---
 
-## Core Commands (9)
+## Core Commands (13)
 
 ```bash
 agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
@@ -113,13 +118,17 @@ agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g
 
 agy-pro ui [--mask]                            # 3-tab TUI dashboard (Pool / Open Sessions / Token Usage; m masks emails)
 agy-pro status [-r] [--active] [--reset]       # <5ms dual-pool board (-r live refresh, --reset clear cooldown, --mask, --json)
-agy-pro usage [--today|--7d|--all] [--json]    # Local token usage summary & per-model/session breakdown
-agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + search + Enter/Ctrl+N)
+agy-pro usage [--today|--7d|--all] [-w|--json] # Local token usage, 7d/14d sparkline & per-workspace breakdown
+agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
+agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies
+agy-pro history [query] [--cwd] [--plain]      # Fuzzy search global prompt history (Enter copies, Ctrl+R resumes)
+agy-pro export [ID] [-o file.md] [--files]     # Export clean Markdown transcript or inspect files changed & artifacts
 agy-pro next [native agy flags...]             # Switch to next ready account (launches agy immediately if flags given)
 agy-pro use <keyword> [native agy flags...]    # Switch active account (launches agy immediately if flags given)
 agy-pro auth <login | import [path] | rm <id>> # Credential management (login, import current/file/dir, remove)
-agy-pro config [reserve <0-50> | auto-compact <90%|800K|off> [--sync-shell] | notify <on|off> | seamless <on|off> | lang <auto|en|zh>]
-agy-pro doctor [--mask]                        # Environment isolation, upstream DB schema & pool health check
+agy-pro config [reserve | auto-compact | notify | awake | seamless | lang]
+agy-pro clean [--apply] [--json]               # Local agy disk audit & safe pruning of old logs (>7d) / orphan dirs
+agy-pro doctor [--mask]                        # Environment isolation, upstream DB schema, disk & pool health check
 ```
 
 <details>

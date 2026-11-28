@@ -541,6 +541,7 @@ func RunInteractiveOnce(
 		fatalDetectedAt time.Time
 		fatalLine       = ""
 		logWaiting      = false
+		lastCtxPoll     time.Time
 	)
 
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -644,6 +645,12 @@ loop:
 					waiting := meta.Waiting || (meta.Running && logWaiting)
 					titleSync.Update(meta.Title, meta.Preview, meta.Running)
 					titleSync.SetWaiting(waiting)
+					if nowTick.Sub(lastCtxPoll) >= 3*time.Second {
+						lastCtxPoll = nowTick
+						tPath := filepath.Join(vault.AgyDir(), "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+						ctxTok, mod := sessions.ReadLatestTranscriptMetrics(tPath)
+						titleSync.SetContext(ctxTok, mod)
+					}
 					notifier.Observe(titleSync.CurrentTitle(), meta.Running, nowTick)
 					notifier.ObserveWaiting(titleSync.CurrentTitle(), waiting, nowTick)
 					awakeGuard.SetActive(meta.Running && !waiting)
