@@ -84,11 +84,14 @@ jobs:
           fi
 
       - name: Sync Homebrew Tap & Scoop Bucket (if TAP_GITHUB_TOKEN is set)
-        if: ${{ secrets.TAP_GITHUB_TOKEN != '' }}
         env:
           TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "TAP_GITHUB_TOKEN is not configured; skipping automatic tap sync (run ./scripts/sync-taps.sh ${TAG} manually)."
+            exit 0
+          fi
           git config --global user.name "Tiggy-Chan"
           git config --global user.email "tiggychan233@gmail.com"
 
