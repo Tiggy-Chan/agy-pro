@@ -26,7 +26,10 @@ type sessionModel struct {
 	cwd           string
 	homeDir       string
 	activeAccount string
+	dbPath        string
 	showAll       bool
+	ftsMode       bool
+	ftsSnippets   map[string]string
 	query         string
 	cursor        int
 	offset        int
@@ -42,6 +45,7 @@ func newSessionModel(list []sessions.Session, cwd, homeDir, activeAccount string
 		homeDir:       homeDir,
 		activeAccount: activeAccount,
 		showAll:       false,
+		ftsSnippets:   map[string]string{},
 		width:         ui.TerminalColumns(100),
 		height:        26,
 	}
@@ -55,6 +59,30 @@ func newSessionModel(list []sessions.Session, cwd, homeDir, activeAccount string
 }
 
 func (m *sessionModel) applyFilter() {
+	m.ftsSnippets = map[string]string{}
+	if m.ftsMode && strings.TrimSpace(m.query) != "" {
+		hits, err := sessions.SearchFullText(m.dbPath, m.query, 100)
+		if err == nil {
+			out := make([]sessions.Session, 0, len(hits))
+			for _, h := range hits {
+				if !m.showAll && !h.Session.MatchesDir(m.cwd) {
+					continue
+				}
+				m.ftsSnippets[h.Session.ID] = h.Snippet
+				out = append(out, h.Session)
+			}
+			m.filtered = out
+			if m.cursor >= len(m.filtered) {
+				m.cursor = len(m.filtered) - 1
+			}
+			if m.cursor < 0 {
+				m.cursor = 0
+			}
+			m.clampOffset()
+			return
+		}
+	}
+
 	out := make([]sessions.Session, 0, len(m.all))
 	for _, s := range m.all {
 		if !m.showAll && !s.MatchesDir(m.cwd) {
@@ -129,6 +157,13 @@ func (m sessionModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case tea.KeyTab:
 			m.showAll = !m.showAll
+			m.cursor = 0
+			m.offset = 0
+			m.applyFilter()
+			return m, nil
+
+		case tea.KeyCtrlF:
+			m.ftsMode = !m.ftsMode
 			m.cursor = 0
 			m.offset = 0
 			m.applyFilter()
@@ -242,6 +277,9 @@ func (m sessionModel) View() string {
 	}
 
 	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("resume") + "  " + scopeCur + " " + scopeAll
+	if m.ftsMode {
+		leftHead += "  " + ui.BadgeActive.Render(i18n.T("picker.fts_badge"))
+	}
 	rightHead := ui.SDim.Render(fmt.Sprintf("%d/%d sessions", len(m.filtered), len(m.all)))
 	headLine := leftHead
 	if gap := innerW - lipgloss.Width(leftHead) - lipgloss.Width(rightHead); gap > 1 {
@@ -251,6 +289,9 @@ func (m sessionModel) View() string {
 	}
 
 	searchHint := ui.SDim.Render(i18n.T("picker.search_hint"))
+	if m.ftsMode {
+		searchHint = ui.SDim.Render(i18n.T("picker.search_hint_fts"))
+	}
 	searchLine := ui.SAccentB.Render("❯ ") + searchHint
 	if m.query != "" {
 		searchLine = ui.SAccentB.Render("❯ ") + ui.SBold.Render(m.query) + ui.SAccent.Render("▏")
@@ -370,7 +411,12 @@ func (m sessionModel) View() string {
 		if prevText == "" {
 			prevText = sel.Title
 		}
-		line2 := ui.SHeadDim.Render(i18n.T("picker.detail_preview")) + ui.SDim.Render(ui.Truncate(prevText, innerW-8))
+		var line2 string
+		if snip, ok := m.ftsSnippets[sel.ID]; ok && snip != "" {
+			line2 = ui.SHeadDim.Render(i18n.T("picker.detail_match")) + RenderHighlightedSnippet(snip, innerW-8)
+		} else {
+			line2 = ui.SHeadDim.Render(i18n.T("picker.detail_preview")) + ui.SDim.Render(ui.Truncate(prevText, innerW-8))
+		}
 		body.WriteString(line1 + "\n" + lineStats + "\n" + line2)
 	}
 
@@ -378,12 +424,54 @@ func (m sessionModel) View() string {
 	keys := []string{
 		ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 		ui.KeyHint("tab", i18n.T("picker.key.scope")),
+		ui.KeyHint("ctrl+f", i18n.T("picker.key.fts")),
 		ui.KeyHint("enter", i18n.T("ui.key.resume_cur")),
 		ui.KeyHint("ctrl+n", i18n.T("ui.key.resume_next")),
 		ui.KeyHint("esc", i18n.T("picker.key.esc")),
 	}
 	footer := "  " + strings.Join(keys, ui.SDim.Render("  ·  "))
 	return "\n" + card + "\n" + footer + "\n"
+}
+
+// RenderHighlightedSnippet formats an FTS5 snippet containing «match» markers,
+// highlighting matched terms in accent bold while truncating cleanly to maxW.
+func RenderHighlightedSnippet(raw string, maxW int) string {
+	clean := strings.ReplaceAll(strings.ReplaceAll(raw, sessions.SnippetMarkOpen, ""), sessions.SnippetMarkClose, "")
+	if maxW > 0 && ui.DisplayWidth(clean) > maxW {
+		// Keep a window centered around the first match marker if possible.
+		if idx := strings.Index(raw, sessions.SnippetMarkOpen); idx > 0 {
+			prefixRunes := []rune(raw[:idx])
+			if len(prefixRunes) > maxW/3 {
+				raw = "…" + string(prefixRunes[len(prefixRunes)-maxW/3:]) + raw[idx:]
+			}
+		}
+	}
+	var out strings.Builder
+	usedW := 0
+	inMark := false
+	for _, r := range raw {
+		s := string(r)
+		if s == sessions.SnippetMarkOpen {
+			inMark = true
+			continue
+		}
+		if s == sessions.SnippetMarkClose {
+			inMark = false
+			continue
+		}
+		rw := ui.DisplayWidth(s)
+		if maxW > 1 && usedW+rw > maxW-1 {
+			out.WriteString(ui.SDim.Render("…"))
+			break
+		}
+		if inMark {
+			out.WriteString(ui.SAccentB.Render(s))
+		} else {
+			out.WriteString(ui.SDim.Render(s))
+		}
+		usedW += rw
+	}
+	return out.String()
 }
 
 // RunSessionPicker opens the interactive BubbleTea session picker and returns the chosen conversation.

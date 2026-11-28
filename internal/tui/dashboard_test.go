@@ -202,6 +202,13 @@ func TestSessionPickerBehavior(t *testing.T) {
 	if !m2.showAll || len(m2.filtered) != 3 {
 		t.Fatalf("expected auto-fallback to showAll when CWD has no sessions, got showAll=%v len=%d", m2.showAll, len(m2.filtered))
 	}
+
+	// Ctrl+F toggles FTS5 full-text mode cleanly
+	next, _ = m2.Update(tea.KeyMsg{Type: tea.KeyCtrlF})
+	m2 = next.(sessionModel)
+	if !m2.ftsMode || !strings.Contains(m2.View(), "FTS5") {
+		t.Fatalf("expected Ctrl+F to toggle FTS5 mode, got ftsMode=%v", m2.ftsMode)
+	}
 }
 
 func TestDashboardTabSessionsMonitor(t *testing.T) {
