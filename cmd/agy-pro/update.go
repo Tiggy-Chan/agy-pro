@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/ui"
+	"github.com/Tiggy-Chan/agy-pro/internal/updater"
+	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+)
+
+func cmdUpdate(rest []string) int {
+	checkOnly := false
+	force := false
+	targetTag := ""
+
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Println(i18n.T("update.usage"))
+			return 0
+		case a == "--check" || a == "-c":
+			checkOnly = true
+		case a == "--force" || a == "-f":
+			force = true
+		case (a == "--version" || a == "-v") && i+1 < len(rest):
+			targetTag = rest[i+1]
+			i++
+		case strings.HasPrefix(a, "--version="):
+			targetTag = strings.TrimPrefix(a, "--version=")
+		default:
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
+			return 2
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		return 1
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+
+	if !checkOnly && !force {
+		switch updater.DetectPackageManager(exe) {
+		case "homebrew":
+			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.managed_brew"))
+			return 0
+		case "scoop":
+			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.managed_scoop"))
+			return 0
+		}
+	}
+
+	ui.StderrProgress(i18n.T("update.checking"), false)
+	ctx := context.Background()
+	opts := updater.Options{}
+	rel, err := updater.FetchRelease(ctx, opts, targetTag)
+	ui.StderrProgress("", true)
+	if err != nil {
+		if errors.Is(err, updater.ErrNoRelease) {
+			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.no_release", "v"+vault.Version))
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		return 1
+	}
+
+	cmp := updater.CompareVersions(vault.Version, rel.TagName)
+	if cmp >= 0 && !force && targetTag == "" {
+		fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.up_to_date", "v"+vault.Version, rel.TagName))
+		return 0
+	}
+
+	if checkOnly {
+		fmt.Printf("%s %s\n", ui.SAccentB.Render("↑"), i18n.T("update.available", "v"+vault.Version, rel.TagName))
+		if rel.HTMLURL != "" {
+			fmt.Printf("  %s\n", ui.SDim.Render(rel.HTMLURL))
+		}
+		return 0
+	}
+
+	ui.StderrProgress(i18n.T("update.downloading", rel.TagName, runtime.GOOS+"/"+runtime.GOARCH), false)
+	sha, err := updater.DownloadAndReplace(ctx, opts, rel, runtime.GOOS, runtime.GOARCH, exe)
+	ui.StderrProgress("", true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		return 1
+	}
+
+	shortSHA := sha
+	if len(shortSHA) > 12 {
+		shortSHA = shortSHA[:12]
+	}
+	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.done", "v"+vault.Version, rel.TagName, shortSHA))
+	return 0
+}
