@@ -21,7 +21,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-zh.svg" width="880" alt="agy-pro 三合一交互面板动态演示（号池 / 当前打开 / 用量统计）" />
+  <img src="docs/assets/demo-seamless-zh.svg" width="880" alt="agy-pro 中途 8ms 无感热切 429 动态演示（零重启、不断任务、高上下文标签微标）" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/demo-zh.svg" width="880" alt="agy-pro 三合一交互面板动态演示（号池 / 当前打开 STEPS·CMP·CTX / 用量统计 7天趋势图与按项目汇总）" />
 </p>
 
 **agy-pro** 是基于 Go 实现的单文件二进制、原生 Antigravity CLI（`agy`）多账号与会话增强工具。它直接把真实 TTY 交给本机官方 `agy`——不套二层 PTY、不强锁模型、不污染系统钥匙串与 dotfiles，并在账号触顶 429 时**不中断当前任务、毫秒级静默热切备号**。
@@ -30,7 +34,7 @@
 
 ## 核心特性
 
-- **极速单文件二进制（零 CGO）**：提供 Linux / macOS / Windows（`amd64`/`arm64`，兼容 PowerShell / CMD / Windows Terminal）全平台预编译发布包与 SHA-256 校验一行安装脚本，无需安装 Go 环境；本地命令 `< 5ms` 瞬出，常驻内存仅 ~4 MB。
+- **极速单文件二进制（零 CGO）**：支持 **Homebrew**、**Scoop**、SHA-256 一行安装脚本与内置 **`agy-pro update`** 原子自更新，覆盖 Linux / macOS / Windows（`amd64`/`arm64`，兼容 PowerShell / CMD / Windows Terminal），无需安装 Go 环境；本地命令 `< 5ms` 瞬出，常驻内存仅 ~4 MB。
 - **独立凭据号池**：独立凭据仓位于 `~/.local/state/agy-pro/`（Windows 为 `%LOCALAPPDATA%\agy-pro\`），通过官方 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 实现文件凭据隔离（零 `SSH_CONNECTION` 伪造，不碰系统钥匙串），自动发现本机官方 `agy`（含 Windows `%LOCALAPPDATA%\agy\bin\agy.exe`），支持零参数 `agy-pro auth import` 一键纳管本机当前已登录账号。
 - **全平台默认零中断静默热切 + `--resume` 双保险兜底**：
   - 严格 `drain` 轮换（单号用尽再顺延，绝不来回横跳）；支持低余量提前切号水位线（`agy-pro config reserve 10` 或 `--reserve 10`）。
@@ -48,9 +52,6 @@
   - **本地磁盘占用审计与安全瘦身（`agy-pro clean [--apply]`）**：默认只读体检 `conversations` / `brain` / `log` 占盘与最重会话排行，`--apply` 仅清理 7 天前旧日志与孤立目录。
   - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
-- **实时终端标签页标题 & 长任务桌面通知**：
-  - 无入侵通过原子 OSC 0 同步会话名（实时响应对话内 `/rename`）与状态（`⠋` 工作中 / `✦` 就绪 / `↻` 切号中），退出自动清空/还原原标签页标题（`AGY_PRO_NO_TITLE=1` 可关闭）。
-  - 连续运行 ≥ 30 秒的任务完成或触发 429 自动切号时发送轻量系统桌面通知（Linux `notify-send` / macOS `osascript` / Windows Toast，无头 SSH 自动静默，`agy-pro config notify on|off` 可控）。
 - **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
   - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。
   - 默认注入 `AGY_CLI_FORCE_OSC8=0`（可 `AGY_CLI_FORCE_OSC8=1` 覆盖）规避原生 `agy` 中文 OSC-8 超链接 `0x9C`/`0x8D` 光标上跳重影；`launch.lock` 护住多终端并发启动握手；`TerminalGuard` 切号时无条件复位终端模式与 Kitty 键盘协议。
@@ -61,6 +62,22 @@
 ## 安装与快速上手
 
 **前置条件**：本机已安装官方 `agy` CLI（使用预编译版无需安装 Go）。
+
+**Homebrew（macOS & Linux · 推荐）**：
+
+```bash
+brew install Tiggy-Chan/tap/agy-pro
+```
+
+**Scoop（Windows PowerShell · 推荐）**：
+
+```powershell
+scoop bucket add tiggy-chan https://github.com/Tiggy-Chan/scoop-bucket
+scoop install agy-pro
+```
+
+<details>
+<summary><strong>直连 SHA-256 一行安装脚本（curl / PowerShell / CMD）与源码编译</strong></summary>
 
 **Linux / macOS**（自动下载最新 Release、校验 SHA-256 并安装至 `~/.local/bin/agy-pro`）：
 
@@ -80,8 +97,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-<details>
-<summary><strong>从源码编译（需要 Go 1.26+）</strong></summary>
+**从源码编译（需要 Go 1.26+）**：
 
 ```bash
 # Linux / macOS
@@ -98,6 +114,8 @@ go build -ldflags="-s -w" -o "%LOCALAPPDATA%\agy\bin\agy-pro.exe" .\cmd\agy-pro
 
 </details>
 
+后续升级随时运行 `brew upgrade agy-pro`、`scoop update agy-pro` 或内置 SHA-256 校验自更新 `agy-pro update`。
+
 安装完成后登录 2 个及以上 Google 账号（或一键导入当前已登录账号）即可开跑：
 
 ```bash
@@ -109,7 +127,7 @@ agy-pro              # 直接启动原生 agy，默认零中断静默热切（--
 
 ---
 
-## 核心命令（13 个）
+## 核心命令（14 个）
 
 ```bash
 agy-pro                                        # 秒开原生 agy（默认零中断静默热切，--resume 自动兜底）
@@ -127,6 +145,7 @@ agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；�
 agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）
 agy-pro config [reserve | auto-compact | notify | awake | seamless | lang]
 agy-pro clean [--apply] [--json]               # 本地 agy 磁盘占用审计与安全清理（7天前旧日志与孤立目录）
+agy-pro update [--check] [--version vX.Y.Z]    # 检查并升级至最新 GitHub Release（严格 SHA-256 校验与原子替换）
 agy-pro doctor [--mask]                        # 运行环境隔离、上游数据库契约、磁盘占用与号池健康体检
 ```
 
@@ -146,6 +165,8 @@ agy-pro doctor [--mask]                        # 运行环境隔离、上游数�
 | `AGY_PRO_RESUME_PROMPT` | 自定义撞 429 自动续跑时发送的提示词（默认 `continue`） |
 | `AGY_PRO_LANG` | 覆写界面语言（`en` / `zh`） |
 | `AGY_PRO_NO_TITLE=1` | 关闭 OSC 0 终端标签页实时标题同步 |
+| `AGY_PRO_NO_AWAKE=1` | 关闭任务运行期间动态防系统休眠守卫 |
+| `AGY_PRO_NO_NOTIFY=1` | 关闭任务完成、等待审批与 429 切号系统桌面通知 |
 | `AGY_PRO_STATE_DIR` | 指定独立号池与状态目录（默认 `~/.local/state/agy-pro` 或 `%LOCALAPPDATA%\agy-pro`） |
 | `AGY_CLI_FORCE_OSC8=1` | 重新开启原生 `agy` 的 OSC-8 超链接（默认关闭以防中文路径重影） |
 
