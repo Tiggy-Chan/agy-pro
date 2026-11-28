@@ -67,6 +67,13 @@ func (m model) renderUsageBody(innerW int) string {
 
 	b.WriteString("  " + kpi1 + "\n")
 	b.WriteString("  " + kpi2 + "\n")
+	if spark, peakTok, peakDate := usage.RenderSparkline(rep.Daily); peakTok > 0 && len(rep.Daily) > 0 {
+		span := rep.Daily[0].Date + ".." + rep.Daily[len(rep.Daily)-1].Date
+		trendLine := ui.SHeadDim.Render(i18n.T("usage.trend", len(rep.Daily))) +
+			ui.SAccentB.Render(spark) + "  " +
+			ui.SDim.Render(fmt.Sprintf("%s · peak %s (%s)", span, usage.FmtTokens(peakTok), peakDate))
+		b.WriteString("  " + trendLine + "\n")
+	}
 	b.WriteString(ui.Hairline(innerW) + "\n")
 
 	// ---- By Model Table (up to 6 rows; roll up tail into "other (+N)" so sums always equal KPI total) ----
@@ -120,8 +127,36 @@ func (m model) renderUsageBody(innerW int) string {
 	}
 	b.WriteByte('\n')
 
-	// ---- Top Sessions Table (Top 5, selectable via ↑↓ & Enter to resume) ----
-	if len(rep.BySession) > 0 {
+	// ---- Bottom Table: Top Sessions (default) or By Workspace (`v` toggle) ----
+	if m.usageByWorkspace && len(rep.ByWorkspace) > 0 {
+		b.WriteString(ui.Hairline(innerW) + "\n")
+		maxW := 5
+		if len(rep.ByWorkspace) < maxW {
+			maxW = len(rep.ByWorkspace)
+		}
+		wsMaxW := innerW - 44
+		if wsMaxW < 18 {
+			wsMaxW = 18
+		}
+		var wRows [][]string
+		for i := 0; i < maxW; i++ {
+			wr := rep.ByWorkspace[i]
+			wRows = append(wRows, []string{
+				ui.SHeadDim.Render(ui.Truncate(wr.Workspace, wsMaxW)),
+				ui.SDim.Render(fmt.Sprintf("%d", wr.Sessions)),
+				ui.SDim.Render(i18n.T("usage.calls_short", wr.Stats.Calls)),
+				ui.SBold.Render(usage.FmtTokens(wr.Stats.TotalTokens())),
+				ui.SGood.Render(fmt.Sprintf("%.0f%%", wr.Stats.CacheHitPct())),
+				ui.SDim.Render(usage.FmtTokens(wr.Stats.Output)),
+			})
+		}
+		b.WriteString(ui.RenderTable(
+			[]string{"WORKSPACE", "SESS", "CALLS", "TOTAL", "HIT%", "OUTPUT"},
+			wRows,
+			[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight},
+			innerW, 0,
+		))
+	} else if len(rep.BySession) > 0 {
 		b.WriteString(ui.Hairline(innerW) + "\n")
 		maxSess := 5
 		if len(rep.BySession) < maxSess {

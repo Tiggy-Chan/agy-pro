@@ -70,6 +70,8 @@
   "ui.toast.remove_cancelled": "Removal cancelled",
   "ui.toast.usage_scanning": "Rescanning local token usage...",
   "ui.toast.usage_rescanned": "✓ Token usage rescanned (%dms)",
+  "ui.toast.usage_ws": "Showing: token usage by workspace",
+  "ui.toast.usage_sess": "Showing: top sessions",
   "ui.toast.sessions_refreshed": "✓ Open sessions refreshed",
   "ui.toast.scope_all": "Showing: all history (open sessions pinned on top)",
   "ui.toast.scope_open": "Showing: currently open sessions only",
@@ -134,6 +136,7 @@
   "ui.key.refresh": "refresh",
   "ui.key.range": "today/7d/all",
   "ui.key.pick_sess": "session",
+  "ui.key.usage_view": "sess/repo",
   "ui.key.rescan": "rescan",
 
   "usage.range.today": "Today",
@@ -151,6 +154,7 @@
   "usage.kpi.thinking": " (think %.0f%%)",
   "usage.calls_short": "%d",
   "usage.other_models": "other (+%d)",
+  "usage.trend": "%dd trend  ",
 
   "picker.scope_cwd": "Current Dir",
   "picker.scope_all": "All Dirs",

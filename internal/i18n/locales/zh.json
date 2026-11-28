@@ -70,6 +70,8 @@
   "ui.toast.remove_cancelled": "已取消移除",
   "ui.toast.usage_scanning": "正在重新统计本地 Token 用量...",
   "ui.toast.usage_rescanned": "✓ 已重新统计本地 Token 用量 (%dms)",
+  "ui.toast.usage_ws": "已切换为：按项目目录汇总消耗",
+  "ui.toast.usage_sess": "已切换为：按 Top 会话排行",
   "ui.toast.sessions_refreshed": "✓ 已刷新活跃会话",
   "ui.toast.scope_all": "已切换为：含历史会话（打开中置顶）",
   "ui.toast.scope_open": "已切换为：仅显示当前真实打开的会话",
@@ -134,6 +136,7 @@
   "ui.key.refresh": "刷新",
   "ui.key.range": "今日/7天/全部",
   "ui.key.pick_sess": "选会话",
+  "ui.key.usage_view": "会话/项目",
   "ui.key.rescan": "重扫",
 
   "usage.range.today": "今日",
@@ -151,6 +154,7 @@
   "usage.kpi.thinking": " (思考 %.0f%%)",
   "usage.calls_short": "%d次",
   "usage.other_models": "其他 (+%d)",
+  "usage.trend": "近%d天趋势  ",
 
   "picker.scope_cwd": "当前目录",
   "picker.scope_all": "全部目录",
