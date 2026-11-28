@@ -396,3 +396,36 @@ func TestDashboardPrivacyMaskAndPoolPagination(t *testing.T) {
 		t.Fatalf("expected unmasked emails after second m press")
 	}
 }
+
+func TestHistoryPickerBehavior(t *testing.T) {
+	now := time.Now()
+	entries := []sessions.PromptEntry{
+		{Text: "implement seamless failover proxy", Timestamp: now.Add(-2 * time.Minute), Workspace: "/work/agy-pro", ConversationID: "11111111-0000-4000-8000-000000000001", Kind: "prompt"},
+		{Text: "/compact", Timestamp: now.Add(-5 * time.Minute), Workspace: "/work/agy-pro", ConversationID: "11111111-0000-4000-8000-000000000001", Kind: "slash_command"},
+		{Text: "audit windows cert store", Timestamp: now.Add(-1 * time.Hour), Workspace: "/work/other", ConversationID: "22222222-0000-4000-8000-000000000002", Kind: "prompt"},
+	}
+
+	m := newHistoryModel(entries, "/work/agy-pro", "/work", "")
+	// Default hides slash commands -> 2 prompts visible
+	if len(m.filtered) != 2 || !strings.Contains(m.View(), "seamless failover") {
+		t.Fatalf("expected 2 non-slash entries initially, got %d", len(m.filtered))
+	}
+	// Ctrl+S reveals slash commands -> 3 entries visible
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = next.(historyModel)
+	if len(m.filtered) != 3 {
+		t.Fatalf("expected 3 entries after Ctrl+S, got %d", len(m.filtered))
+	}
+	// Tab switches to CWD (/work/agy-pro) -> 2 entries
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(historyModel)
+	if m.showAll || len(m.filtered) != 2 {
+		t.Fatalf("expected 2 CWD entries after Tab, got showAll=%v len=%d", m.showAll, len(m.filtered))
+	}
+	// Ctrl+R picks resume on first entry
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	m = next.(historyModel)
+	if cmd == nil || m.result.Action != HistoryPickResume || m.result.Entry.ConversationID != entries[0].ConversationID {
+		t.Fatalf("expected Ctrl+R resume result, got %+v", m.result)
+	}
+}
