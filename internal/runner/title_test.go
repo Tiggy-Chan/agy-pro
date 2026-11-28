@@ -124,3 +124,41 @@ func TestTabTitleRespectsNoTitleAndDumbTerm(t *testing.T) {
 		t.Fatalf("expected zero output for TERM=dumb, got %q", buf.String())
 	}
 }
+
+func TestTabTitleHighContextWatermarkBadge(t *testing.T) {
+	t.Setenv("AGY_PRO_NO_TITLE", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	var buf bytes.Buffer
+	s := NewTabTitleSync(&buf, true, "", "agy-pro")
+	s.Start()
+	s.Update("Long Refactor", "", false)
+
+	// Below 75% -> stays clean with zero suffix
+	buf.Reset()
+	s.SetContext(420_000, "gemini-4-neon-xhigh")
+	if buf.Len() != 0 {
+		t.Fatalf("expected no badge below 75%%, got %q", buf.String())
+	}
+
+	// >= 75% on 1M Gemini window -> shows [82%]
+	buf.Reset()
+	s.SetContext(820_000, "gemini-4-neon-xhigh")
+	if buf.String() != "\x1b]0;✦ Long Refactor [82%]\x07" {
+		t.Fatalf("expected [82%%] badge, got %q", buf.String())
+	}
+
+	// Claude 200K window: 160K = 80% -> shows [80%]
+	buf.Reset()
+	s.SetContext(160_000, "claude-opus-4-6")
+	if buf.String() != "\x1b]0;✦ Long Refactor [80%]\x07" {
+		t.Fatalf("expected [80%%] badge for Claude 200K window, got %q", buf.String())
+	}
+
+	// Post-compaction drop back to 20K clears badge cleanly
+	buf.Reset()
+	s.SetContext(20_000, "gemini-4-neon-xhigh")
+	if buf.String() != "\x1b]0;✦ Long Refactor\x07" {
+		t.Fatalf("expected badge cleared after compaction, got %q", buf.String())
+	}
+}
