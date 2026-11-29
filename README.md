@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-seamless.gif" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap with zero process restart" />
+  <img src="docs/assets/demo-seamless.svg" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap vector animation with zero process restart" />
 </p>
 
 <p align="center">
