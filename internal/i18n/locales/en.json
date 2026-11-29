@@ -30,7 +30,6 @@
   "help.examples": "Examples",
   "help.ex.resume": "Browse CWD / all sessions interactively with live search (Ctrl+N switches account)",
   "help.ex.next": "Switch to the next ready account and launch agy with native flags",
-
   "common.empty": "(empty)",
   "common.none": "(none)",
   "common.auto_pick": "(auto)",
@@ -43,7 +42,6 @@
   "common.pool_empty_err": "Account pool is empty. Please run %s or %s first.",
   "common.no_match_account": "no account matched '%s'. Pool: %s",
   "common.multi_match_account": "multiple accounts matched: %s — use a more specific keyword.",
-
   "status.usage": "Usage: agy-pro status [-r|--refresh] [--active] [--reset] [--mask] [--no-auto-init] [--json]",
   "status.reset_done": "Cleared local cooldowns and exhausted quota snapshots for all accounts",
   "status.probing_start": "Probing quotas [0/%d] ...",
@@ -53,7 +51,6 @@
   "usage.cli.usage": "Usage: agy-pro usage [--today | --7d | --all] [--json]",
   "usage.cli.empty": "No local LLM calls found for %s (try --7d or --all).",
   "usage.cli.hint_range": "switch range",
-
   "ui.launch_err": "failed to start dashboard: %v",
   "ui.tab.pool": "Pool",
   "ui.tab.open": "Open",
@@ -144,7 +141,6 @@
   "ui.key.pick_sess": "session",
   "ui.key.usage_view": "sess/repo",
   "ui.key.rescan": "rescan",
-
   "usage.range.today": "Today",
   "usage.range.7d": "7 Days",
   "usage.range.all": "All",
@@ -161,7 +157,6 @@
   "usage.calls_short": "%d",
   "usage.other_models": "other (+%d)",
   "usage.trend": "%dd trend  ",
-
   "picker.scope_cwd": "Current Dir",
   "picker.scope_all": "All Dirs",
   "picker.fts_badge": "FTS5 Full-Text",
@@ -175,12 +170,10 @@
   "picker.key.scope": "CWD/All",
   "picker.key.fts": "full-text",
   "picker.key.esc": "clear/quit",
-
   "search.usage": "Usage: agy-pro search <query...> [--cwd] [--limit N] [--json]",
   "search.empty": "No conversation history matched %q.",
   "search.header": "Full-text search %q · %d hits (%dms)",
   "search.footer_hint": "Run %s to resume a match, or press Ctrl+F inside %s for interactive FTS5 search",
-
   "history.usage": "Usage: agy-pro history [query...] [--cwd] [--all] [--plain] [--json] [--limit N]",
   "history.empty": "No prompt entries found in local history.jsonl.",
   "history.empty_match": "  No matching prompts (Tab: CWD/All, Ctrl+S: include slash commands, Esc: clear)",
@@ -191,7 +184,6 @@
   "history.key.copy": "copy",
   "history.key.resume": "resume",
   "history.key.slash": "slash",
-
   "config.desc.reserve": "(proactively switch before launch when active remaining <= threshold; 0 = drain to 0%)",
   "config.desc.compact": "(passed to child agy via env; never modifies dotfiles unless --sync-shell is passed)",
   "config.desc.notify": "(desktop notification when turn >=30s completes or on 429 failover; silent on headless SSH)",
@@ -219,7 +211,6 @@
   "config.err.lang": "unsupported language %q (available: auto, %s)",
   "config.ok.lang_set": "Language preference set to: %s",
   "config.usage": "Usage: agy-pro config [reserve <0-50> | auto-compact <90%|800K|700000|off> [--sync-shell] | notify <on|off> | awake <on|off> | seamless <on|off> | lang <auto|en|zh>]",
-
   "auth.usage.title": "Usage: agy-pro auth <login | import [path] | rm <keyword|email>>",
   "auth.usage.login": "  login           Sign in a new account via official agy acp --login",
   "auth.usage.import": "  import [path]   Import token file/dir (omit path to import current active agy token)",
@@ -239,18 +230,14 @@
   "auth.import.ok_many": "Imported %d accounts into isolated pool %s",
   "auth.rm.usage": "Usage: agy-pro auth rm <keyword|email>",
   "auth.rm.ok": "Removed from pool: %s",
-
   "use.usage": "Usage: agy-pro use <keyword|email> [native agy flags...]",
   "use.ok": "Active account switched to: %s",
-
   "next.usage": "Usage: agy-pro next [native agy flags...]\n  Without flags: switches to the next available account.\n  With flags: switches account and launches native agy immediately (e.g. agy-pro next --dangerously-skip-permissions).",
   "next.ok": "Switched active account: %s %s %s",
-
   "resume.usage.1": "Usage: agy-pro resume [conversation-id] [native agy flags...]",
   "resume.usage.2": "  Without ID: opens interactive session picker (CWD/All via Tab, live search, Enter current acct, Ctrl+N next acct).",
   "resume.usage.3": "  With ID: resumes that conversation directly and forwards remaining native agy flags.",
   "resume.picker_err": "failed to open session picker: %v",
-
   "doctor.section.env": "Environment",
   "doctor.section.pool": "Isolated Pool (%d)",
   "doctor.agy_bin": "Native agy  ",
@@ -282,7 +269,6 @@
   "doctor.schema_missing_cols": "missing columns: %s",
   "doctor.disk": "Disk usage  ",
   "doctor.pool_empty": "pool is empty (run `agy-pro auth login`)",
-
   "clean.usage": "Usage: agy-pro clean [--apply] [--json]  (read-only dry-run audit by default)",
   "clean.title": "Local Storage Audit",
   "clean.total": "Total %s",
@@ -292,7 +278,6 @@
   "clean.already_clean": "Local logs and brain directories look clean (no safe bloat to prune).",
   "clean.nothing": "Nothing safe to clean.",
   "clean.done": "Safely removed %d items and freed %s.",
-
   "export.usage": "Usage: agy-pro export [id-or-prefix] [-o file.md|-] [--tools] [--files] [--json]",
   "export.no_session": "No local conversation found to export.",
   "export.ambiguous_id": "Prefix %q matched %d sessions; provide more characters.",
@@ -301,7 +286,6 @@
   "export.files_empty": "No modified files or artifacts recorded for this session.",
   "export.modified_files": "Modified Files (%d)",
   "export.artifacts_head": "Artifacts (%d)",
-
   "update.usage": "Usage: agy-pro update [--check] [--version vX.Y.Z] [--force] [--with-agy]",
   "update.checking": "Checking latest GitHub Release ...",
   "update.downloading": "Downloading %s (%s) and verifying SHA-256 ...",
@@ -322,7 +306,6 @@
   "version.license": "License   ",
   "doctor.tok_ok": "✓ refresh_token ok",
   "doctor.tok_bad": "✗ invalid token",
-
   "run.err.reserve_range": "reserve must be between 0 and 50 (e.g. --reserve 10)",
   "run.proactive_low": "%s remaining <= %.0f%%",
   "run.refreshing_acct": "Refreshing quota for %s...",
@@ -339,7 +322,6 @@
   "run.failover_no_conv": "No persisted local session file found to safely resume. Switched active account; run %s to pick your conversation.",
   "run.first_run_init": "Initialized default Auto-compact=%s (zero dotfiles modified)",
   "run.seamless_start_err": "failed to start seamless proxy (%v); falling back to standard zero-proxy failover",
-
   "runner.resume_prompt": "continue",
   "notify.default_session": "Active Session",
   "notify.done_title": "agy-pro · Task Completed",
@@ -347,18 +329,15 @@
   "notify.failover_title": "agy-pro · Auto-Switched Account",
   "notify.waiting_title": "agy-pro · Action Needed",
   "notify.waiting_body": "⏸ %s is waiting for your input or approval",
-
   "quota.err.no_lines": "no quota lines returned",
   "quota.err.parse_failed": "failed to parse quota response",
   "quota.err.timeout": "timeout (%ds)",
-
   "router.cooling": "cooling (%s)",
   "router.7d_full": "7d full (%s)",
   "router.5h_full": "5h full (%s)",
   "router.pool_empty": "Account pool is empty. Run `agy-pro auth login` or `agy-pro auth import <dir>` first.",
   "router.all_exhausted": "All %d accounts are exhausted or cooling",
   "router.soonest": " (next reset: %s, in ~%s)",
-
   "sessions.new_session": "(New Session)",
   "sessions.untitled": "(Untitled Session)",
   "sessions.just_now": "now",
@@ -367,7 +346,6 @@
   "sessions.day_ago": "%dd ago",
   "sessions.db_missing": "session DB not found (created on first agy launch)",
   "sessions.table_missing": "missing conversation_summaries table",
-
   "vault.no_cache": "not probed",
   "vault.age_s": "%ds ago",
   "vault.age_m": "%dm ago",
@@ -378,5 +356,8 @@
   "vault.compact.invalid": "invalid Auto-compact value: %s (e.g. 90%%, 800K, 0.5M, 700000, or off)",
   "vault.import.invalid_token": "invalid agy token file: %s",
   "vault.login.failed": "agy acp --login failed: %w",
-  "vault.login.no_token": "login did not produce antigravity-oauth-token"
+  "vault.login.no_token": "login did not produce antigravity-oauth-token",
+  "update.downloading_progress": "Downloading %s (%s) · %s / %s (%d%%, %s)",
+  "update.downloading_progress_unknown": "Downloading %s (%s) · %s (%s)",
+  "update.retrying_suffix": " (retry #%d)"
 }
