@@ -189,3 +189,34 @@ agy-pro doctor [--mask]                        # 运行环境隔离、上游数�
 ## 免责声明
 
 `agy-pro` 是一个独立的非官方 CLI 增强封装工具，与 Google 无任何关联或背书。它直接调用用户本机已安装的官方 `agy` 二进制文件，不修改其二进制内容，也不将流量转发至任何第三方服务器。默认开启的无感热切模式仅在子进程内部启用本机 `127.0.0.1` 临时环回代理与内存临时 CA（退出即自动销毁，绝不写入系统信任库）；传入 `--no-seamless` 即可随时切回纯零代理直连模式。
+
+---
+
+## 社区交流群
+
+欢迎加入 QQ 交流群，获取版本更新、跨平台实测反馈、上游 `agy` 适配进展并参与交流讨论。
+
+<p align="center">
+  <img src="docs/assets/community-qr.jpg" width="280" alt="QQ 群二维码：Tiggy_Chan的小窝（群号 1128661823）" />
+</p>
+
+<p align="center">
+  <strong>QQ群：Tiggy_Chan的小窝 · 1128661823</strong><br />
+  扫描上方二维码加入交流群。
+</p>
+
+---
+
+## 支持作者
+
+如果 `agy-pro` 帮你在写代码时免受额度见底中断之苦，欢迎前往 GitHub 给本仓库点一颗 **Star**（[`Tiggy-Chan/agy-pro`](https://github.com/Tiggy-Chan/agy-pro)）—— 你的支持会让更多开发者看到这个项目。
+
+`agy-pro` 个人非商用免费开源。如果你喜欢这个项目，可以通过微信或支付宝请作者喝杯咖啡：
+
+<div align="center">
+
+| 微信赞赏 | 支付宝 |
+| :---: | :---: |
+| <img src="docs/assets/donate-wechat.png" width="240" alt="微信赞赏码" /> | <img src="docs/assets/donate-alipay.jpg" width="240" alt="支付宝收款码" /> |
+
+</div>

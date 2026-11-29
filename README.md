@@ -190,3 +190,34 @@ This project is source-available under the [agy-pro Non-Commercial & Personal Us
 ## Disclaimer
 
 `agy-pro` is an independent, unofficial CLI wrapper and is not affiliated with or endorsed by Google. It invokes your locally installed official `agy` binary directly without modifying its binary or routing traffic through any third-party servers. By default, seamless mid-turn failover uses only an ephemeral, process-local `127.0.0.1` loopback proxy with an in-memory CA (destroyed on exit; never modifies OS trust stores), and `--no-seamless` disables it completely for pure zero-proxy direct mode.
+
+---
+
+## Community
+
+Join the QQ community for release updates, cross-platform testing, upstream `agy` compatibility notes, and user discussion.
+
+<p align="center">
+  <img src="docs/assets/community-qr.jpg" width="280" alt="QQ group QR code — Tiggy_Chan的小窝, group 1128661823" />
+</p>
+
+<p align="center">
+  <strong>QQ group: Tiggy_Chan的小窝 · 1128661823</strong><br />
+  Scan the QR code to join the discussion.
+</p>
+
+---
+
+## Support the Author
+
+If `agy-pro` saves your flow from mid-turn quota walls, please give this repository a **Star** on GitHub ([`Tiggy-Chan/agy-pro`](https://github.com/Tiggy-Chan/agy-pro)) — it means a lot and helps more developers discover the project.
+
+`agy-pro` is free for personal non-commercial use. If you'd like to support ongoing maintenance, you can buy the author a coffee via WeChat Pay or Alipay:
+
+<div align="center">
+
+| WeChat Pay | Alipay |
+| :---: | :---: |
+| <img src="docs/assets/donate-wechat.png" width="240" alt="WeChat Pay QR Code" /> | <img src="docs/assets/donate-alipay.jpg" width="240" alt="Alipay QR Code" /> |
+
+</div>
