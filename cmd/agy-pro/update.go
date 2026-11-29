@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,9 +16,30 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
+func runNativeAgyUpdate() int {
+	agyBin := vault.FindAgyBinary()
+	info, err := os.Stat(agyBin)
+	if err != nil || !vault.IsExecutableFile(agyBin, info) {
+		fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.agy_missing", agyBin))
+		return 1
+	}
+	fmt.Printf("%s %s\n", ui.SAccentB.Render("↻"), i18n.T("update.agy_running"))
+	cmd := exec.Command(agyBin, "update")
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("update.agy_failed", err))
+		return 1
+	}
+	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.agy_done"))
+	return 0
+}
+
 func cmdUpdate(rest []string) int {
 	checkOnly := false
 	force := false
+	withAgy := false
 	targetTag := ""
 
 	for i := 0; i < len(rest); i++ {
@@ -30,6 +52,8 @@ func cmdUpdate(rest []string) int {
 			checkOnly = true
 		case a == "--force" || a == "-f":
 			force = true
+		case a == "--with-agy" || a == "--all":
+			withAgy = true
 		case (a == "--version" || a == "-v") && i+1 < len(rest):
 			targetTag = rest[i+1]
 			i++
@@ -54,9 +78,15 @@ func cmdUpdate(rest []string) int {
 		switch updater.DetectPackageManager(exe) {
 		case "homebrew":
 			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.managed_brew"))
+			if withAgy {
+				return runNativeAgyUpdate()
+			}
 			return 0
 		case "scoop":
 			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.managed_scoop"))
+			if withAgy {
+				return runNativeAgyUpdate()
+			}
 			return 0
 		}
 	}
@@ -69,6 +99,9 @@ func cmdUpdate(rest []string) int {
 	if err != nil {
 		if errors.Is(err, updater.ErrNoRelease) {
 			fmt.Printf("%s %s\n", ui.SAmberB.Render("!"), i18n.T("update.no_release", "v"+vault.Version))
+			if withAgy && !checkOnly {
+				return runNativeAgyUpdate()
+			}
 			return 0
 		}
 		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
@@ -78,6 +111,9 @@ func cmdUpdate(rest []string) int {
 	cmp := updater.CompareVersions(vault.Version, rel.TagName)
 	if cmp >= 0 && !force && targetTag == "" {
 		fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.up_to_date", "v"+vault.Version, rel.TagName))
+		if withAgy && !checkOnly {
+			return runNativeAgyUpdate()
+		}
 		return 0
 	}
 
@@ -102,5 +138,8 @@ func cmdUpdate(rest []string) int {
 		shortSHA = shortSHA[:12]
 	}
 	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.done", "v"+vault.Version, rel.TagName, shortSHA))
+	if withAgy {
+		return runNativeAgyUpdate()
+	}
 	return 0
 }

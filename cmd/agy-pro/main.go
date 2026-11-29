@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,17 +47,63 @@ var validSubcommands = []string{
 	"use",
 }
 
+// detectNativeAgyVersion queries the local official `agy --version` with a short timeout (~50ms typical).
+func detectNativeAgyVersion() (binPath string, ver string, found bool) {
+	agyBin := vault.FindAgyBinary()
+	info, err := os.Stat(agyBin)
+	if err != nil || !vault.IsExecutableFile(agyBin, info) {
+		return agyBin, "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, agyBin, "--version")
+	c.Stdin = nil
+	vault.DetachCmd(c)
+	out, err := c.Output()
+	if err != nil {
+		return agyBin, "", true
+	}
+	return agyBin, strings.TrimSpace(string(out)), true
+}
+
+func renderVersion() string {
+	agyBin, agyVer, found := detectNativeAgyVersion()
+	nativeLine := ui.SDim.Render(i18n.T("version.native_missing"))
+	if found {
+		if agyVer != "" {
+			nativeLine = ui.SGood.Render("v"+agyVer) + " " + ui.SDim.Render("("+agyBin+")")
+		} else {
+			nativeLine = ui.SDim.Render(agyBin)
+		}
+	}
+	return "\n" + ui.RenderLogoBanner([]string{
+		ui.Brand("agy-pro") + " " + ui.SBold.Render("v"+vault.Version) + " " + ui.SDim.Render(fmt.Sprintf("(%s/%s)", runtime.GOOS, runtime.GOARCH)),
+		ui.SDim.Render(i18n.T("version.native_agy")+"  ") + nativeLine,
+		ui.SDim.Render(i18n.T("version.author")+"  ") + ui.SBold.Render(vault.Author),
+		ui.SDim.Render(i18n.T("version.repo")+"  ") + ui.SHeadDim.Render(vault.RepoURL),
+		ui.SDim.Render(i18n.T("version.license")+"  ") + ui.SDim.Render(vault.License),
+		"",
+	}) + "\n\n"
+}
+
 func renderHelp() string {
 	cmdLine := func(cmd, desc string) string {
 		return "  " + ui.SHeadDim.Render(ui.Pad(cmd, 30, ui.AlignLeft)) + " " + desc + "\n"
 	}
+	_, agyVer, found := detectNativeAgyVersion()
+	nativeLbl := strings.TrimSpace(i18n.T("version.native_agy"))
+	nativeHint := ui.SDim.Render(nativeLbl+": ") + ui.SDim.Render(i18n.T("version.native_missing"))
+	if found && agyVer != "" {
+		nativeHint = ui.SDim.Render(nativeLbl+": ") + ui.SGood.Render("v"+agyVer)
+	}
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(ui.RenderLogoBanner([]string{
-		ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version),
+		ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" ("+runtime.GOOS+"/"+runtime.GOARCH+")"),
 		ui.SDim.Render(i18n.T("help.tagline")),
 		ui.SDim.Render(i18n.T("help.usage")+": ") + ui.SBold.Render("agy-pro") + " " + ui.SDim.Render(i18n.T("help.usage_args")),
-		"",
+		ui.SDim.Render("by "+vault.Author+" · ") + ui.SHeadDim.Render(vault.RepoURL),
+		nativeHint,
 		"",
 	}) + "\n\n")
 
@@ -1385,30 +1432,32 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 		acctLines = append(acctLines, fmt.Sprintf("  %s %s  %s", mark, ui.Pad(name, 26, ui.AlignLeft), tokStatus))
 	}
 
-	termW := ui.TerminalColumns(80)
+	termW := ui.TerminalColumns(96)
 	cardW := termW
-	if cardW > 86 {
-		cardW = 86
+	if cardW > 96 {
+		cardW = 96
 	}
 	if cardW < 56 {
 		cardW = 56
 	}
-	innerW := cardW - 6
 
 	badge := ui.BadgePass.Render("PASS")
 	if !okAll {
 		badge = ui.BadgeFail.Render("FAIL")
 	}
 
-	var b strings.Builder
-	b.WriteString(ui.RenderLogoBanner([]string{
-		badge + "  " + ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" · doctor"),
+	fmt.Println()
+	fmt.Println(ui.RenderLogoBanner([]string{
+		badge + " " + ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" · doctor"),
 		ui.SDim.Render(i18n.T("help.tagline")),
 		ui.SDim.Render(fmt.Sprintf("%s/%s · %s", runtime.GOOS, runtime.GOARCH, i18n.DisplayPref(st.Language))),
+		ui.SDim.Render("by "+vault.Author+" · ") + ui.SHeadDim.Render(vault.RepoURL),
 		"",
 		"",
-	}) + "\n")
-	b.WriteString(ui.Hairline(innerW) + "\n")
+	}))
+	fmt.Println()
+
+	var b strings.Builder
 	b.WriteString(ui.SHead.Render(i18n.T("doctor.section.env")) + "\n")
 	b.WriteString(strings.Join(envLines, "\n") + "\n\n")
 	b.WriteString(ui.SHead.Render(i18n.T("doctor.section.pool", len(order))) + " " + ui.SDim.Render(v.AccountsDir) + "\n")
@@ -2115,7 +2164,7 @@ func runCLI(argv []string, stateDir string) int {
 		fmt.Print(renderHelp())
 		return 0
 	case "-V", "--version":
-		fmt.Printf("%s %s\n", ui.Brand("agy-pro"), vault.Version)
+		fmt.Print(renderVersion())
 		return 0
 	case "--":
 		return cmdRun(v, rest, runOptions{autoSwitch: true})

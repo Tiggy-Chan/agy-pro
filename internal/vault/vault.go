@@ -25,6 +25,12 @@ import (
 var Version = "0.1.0"
 
 const (
+	Author  = "Tiggy-Chan"
+	RepoURL = "https://github.com/Tiggy-Chan/agy-pro"
+	License = "Non-Commercial & Personal Use"
+)
+
+const (
 	DefaultAutoCompact       = "90%"
 	AutoCompactEnvKey        = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
 	ForceFileTokenEnvKey     = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
