@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/runner"
@@ -774,5 +775,47 @@ func TestMaskEmailAutoImportCurrentAndUsageCLI(t *testing.T) {
 	t.Setenv("AGY_PRO_RESUME_PROMPT", "please proceed")
 	if got := runner.ResumeContinuePrompt(); got != "please proceed" {
 		t.Fatalf("expected custom resume prompt override, got %q", got)
+	}
+}
+
+func TestAttributionAndLogoBannerNeverSplits(t *testing.T) {
+	origPref := i18n.Pref()
+	defer i18n.SetPref(origPref)
+
+	for _, lang := range []string{"en", "zh"} {
+		i18n.SetPref(lang)
+
+		ver := runner.StripANSI(renderVersion())
+		for _, want := range []string{"agy-pro", vault.Version, vault.Author, vault.RepoURL} {
+			if !strings.Contains(ver, want) {
+				t.Fatalf("[%s] renderVersion missing %q:\n%s", lang, want, ver)
+			}
+		}
+
+		help := runner.StripANSI(renderHelp())
+		for _, want := range []string{vault.Author, vault.RepoURL} {
+			if !strings.Contains(help, want) {
+				t.Fatalf("[%s] renderHelp missing %q", lang, want)
+			}
+		}
+
+		// Regression guard: RenderLogoBannerWidth inside an outer RenderCard (even at 80 cols)
+		// must keep the logo strictly intact across exactly 6 contiguous lines (never split by word wrap).
+		cardW := 80
+		innerW := cardW - 6
+		banner := ui.RenderLogoBannerWidth([]string{
+			"PASS  agy-pro v" + vault.Version + " · doctor",
+			i18n.T("help.tagline"),
+			"darwin/arm64 · " + lang,
+			"by " + vault.Author + " · " + vault.RepoURL,
+			"",
+			"",
+		}, innerW)
+		card := runner.StripANSI(ui.RenderCard(banner, cardW, ui.ColorRule))
+		lines := strings.Split(strings.TrimSpace(card), "\n")
+		// Top border + 5 logo rows + bottom border = exactly 7 lines (0 wrapped lines!)
+		if len(lines) != 7 {
+			t.Fatalf("[%s] expected 7 lines in RenderCard(RenderLogoBannerWidth) at width %d, got %d (logo wrapped!):\n%s", lang, cardW, len(lines), card)
+		}
 	}
 }

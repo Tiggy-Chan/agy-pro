@@ -79,3 +79,9 @@ case ":${PATH}:" in
     echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
     ;;
 esac
+
+if ! command -v agy >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/agy" ]; then
+  echo ""
+  echo "Prerequisite: official Antigravity CLI (agy) was not detected on this machine."
+  echo "  Install official agy first, then run \`agy-pro doctor\` to verify your environment."
+fi

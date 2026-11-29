@@ -52,6 +52,13 @@ def render_homebrew_formula(version: str, repo: str, sums: dict[str, str]) -> st
     bin.install Dir["agy-pro-*"].first => "agy-pro"
   end
 
+  def caveats
+    <<~EOS
+      agy-pro requires Google's official Antigravity CLI (`agy`) installed locally.
+      Run `agy-pro doctor` to verify your environment and `agy-pro auth login` to add accounts.
+    EOS
+  end
+
   test do
     assert_match "agy-pro", shell_output("#{{bin}}/agy-pro --version")
   end
@@ -81,6 +88,10 @@ def render_scoop_manifest(version: str, repo: str, sums: dict[str, str]) -> str:
             },
         },
         "bin": "agy-pro.exe",
+        "notes": [
+            "agy-pro requires Google's official Antigravity CLI (agy) installed locally.",
+            "Run 'agy-pro doctor' to verify your environment and 'agy-pro auth login' to add accounts.",
+        ],
         "checkver": "github",
         "autoupdate": {
             "architecture": {

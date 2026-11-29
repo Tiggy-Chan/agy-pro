@@ -55,6 +55,14 @@ copy /y "%TMP_DIR%\%ASSET%" "%INSTALL_DIR%\agy-pro.exe" >nul || goto :fail
 rmdir /s /q "%TMP_DIR%" 2>nul
 
 echo Installed agy-pro %VERSION% -^> %INSTALL_DIR%\agy-pro.exe
+where agy >nul 2>nul
+if errorlevel 1 (
+    if not exist "%LOCALAPPDATA%\agy\bin\agy.exe" (
+        echo.
+        echo Prerequisite: official Antigravity CLI ^(agy^) was not detected on this machine.
+        echo   Install official agy first, then run "agy-pro doctor" to verify your environment.
+    )
+)
 exit /b 0
 
 :fail
