@@ -75,6 +75,11 @@ try {
     }
 
     Write-Host "Installed agy-pro $Version -> $Target"
+    if (-not (Get-Command agy -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe"))) {
+        Write-Host ""
+        Write-Host "Prerequisite: official Antigravity CLI (agy) was not detected on this machine."
+        Write-Host "  Install official agy first, then run 'agy-pro doctor' to verify your environment."
+    }
 } finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
