@@ -5,71 +5,72 @@
 <h1 align="center">agy-pro</h1>
 
 <p align="center">
-  <strong>官方 Antigravity CLI（<code>agy</code>）的零中断无感热切多账号池与实时监控增强工具。</strong>
+  <strong>Zero-interruption multi-account pool, seamless 429 hot-swap &amp; live session monitor for Antigravity CLI (<code>agy</code>).</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square" alt="Go 1.26+" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-1F2328?style=flat-square" alt="Linux, macOS & Windows" />
-  <img src="https://img.shields.io/badge/Failover-Seamless%20Hot--Swap%20%7C%20Zero%20PTY-2E7D32?style=flat-square" alt="无感热切零PTY" />
-  <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E4%B8%AD%E6%96%87-5B6678?style=flat-square" alt="中英双语" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Non--Commercial-3A6FE0?style=flat-square" alt="非商业自用许可" /></a>
+  <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-1F2328?style=flat-square" alt="Linux, macOS and Windows" />
+  <img src="https://img.shields.io/badge/Failover-Seamless%20Hot--Swap%20%7C%20Zero%20PTY-2E7D32?style=flat-square" alt="Seamless Hot-Swap Zero PTY" />
+  <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E4%B8%AD%E6%96%87-5B6678?style=flat-square" alt="English and Chinese" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Non--Commercial-3A6FE0?style=flat-square" alt="License Non-Commercial" /></a>
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>简体中文</strong></a> · <a href="README_EN.md">English</a>
+  <a href="README.md"><strong>English</strong></a> · <a href="README_CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-seamless-zh.svg" width="880" alt="agy-pro 中途 8ms 无感热切 429 矢量动图演示（零重启、不断任务）" />
+  <img src="docs/assets/demo-seamless.svg" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap vector animation with zero process restart" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-zh.svg" width="880" alt="agy-pro 三合一交互面板动态演示（号池 / 当前打开 STEPS·CMP·CTX / 用量统计 7天趋势图与按项目汇总）" />
+  <img src="docs/assets/demo.svg" width="880" alt="agy-pro interactive 3-tab TUI dashboard cycling Pool, Open Sessions (STEPS/CMP/CTX), and Token Usage (7d sparkline & workspace breakdown)" />
 </p>
 
-**agy-pro** 是基于 Go 实现的单文件二进制、原生 Antigravity CLI（`agy`）多账号与会话增强工具。它直接把真实 TTY 交给本机官方 `agy`——不套二层 PTY、不强锁模型、不污染系统钥匙串与 dotfiles，并在账号触顶 429 时**不中断当前任务、毫秒级静默热切备号**。
+**agy-pro** is a pure-Go, single-binary, native multi-account wrapper for Google's Antigravity CLI (`agy`). It hands the real TTY directly to your locally installed `agy` binary — zero second-layer PTY wrapper, zero forced model overrides, zero OS trust-store or dotfiles mutations — and silently hot-swaps exhausted accounts mid-turn without interrupting running tasks.
 
 ---
 
-## 核心特性
+## Key Features
 
-- **极速单文件二进制（零 CGO）**：支持 **Homebrew**、**Scoop**、SHA-256 一行安装脚本与内置 **`agy-pro update`** 原子自更新，覆盖 Linux / macOS / Windows（`amd64`/`arm64`，兼容 PowerShell / CMD / Windows Terminal），无需安装 Go 环境；本地命令 `< 5ms` 瞬出，常驻内存仅 ~4 MB。
-- **独立凭据号池**：独立凭据仓位于 `~/.local/state/agy-pro/`（Windows 为 `%LOCALAPPDATA%\agy-pro\`），通过官方 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 实现文件凭据隔离（零 `SSH_CONNECTION` 伪造，不碰系统钥匙串），自动发现本机官方 `agy`（含 Windows `%LOCALAPPDATA%\agy\bin\agy.exe`），支持零参数 `agy-pro auth import` 一键纳管本机当前已登录账号。
-- **全平台默认零中断静默热切 + `--resume` 双保险兜底**：
-  - 严格 `drain` 轮换（单号用尽再顺延，绝不来回横跳）；支持低余量提前切号水位线（`agy-pro config reserve 10` 或 `--reserve 10`）。
-  - **任务中途无感热切（Linux / macOS / Windows 均默认开启）**：为子进程启动本地环回 HTTP/2 代理与仅存在于内存的临时 ECDSA CA（自动只读拼接系统根证书 / Windows `ROOT` 证书库生成临时 `SSL_CERT_FILE`，退出即删，**绝不碰系统钥匙串/信任库**）。仅定向拦截 Google AI 推理域名，其他所有域名全走透明 TCP 放行；后台提前预热备号 token，遇到 `HTTP 429` / `RESOURCE_EXHAUSTED` 时毫秒级原地替换凭据重放——**进程零重启、画面零闪烁、不断后台任务与子代理**。
-  - **零代理 `--resume` 自动兜底**：传入 `--no-seamless` 或 `agy-pro config seamless off`（或遇极端半途断流边界）自动回退为纯零代理直连 + `--resume` 自动续跑（默认发 `continue`），独立后台进程异步核验精准 5h/7d 重置时间（临时 429 自动解冻）。
-  - 通过脱离 TTY 的官方 `agy --print /usage` 并发探测全部账号的 Gemini + Claude/GPT 双池 5h/7d 实时额度与精准重置时间（100% 与官方一致，并顺带静默续签过期 OAuth token）。
-- **三合一交互式终端面板（`agy-pro ui`）+ 独立 `agy-pro usage` 命令**：
-  - **号池（`1`）**：双池额度条（支持多账号自动分页滚动）、按 `J`/`K` 调序、`+/-` 调水位线、`[/]/a` 调压缩阈值、`l`/`d` 登录与移除、`m` 一键隐私打码、`g` 实时切语言。
-  - **当前打开（`2`）**：基于官方 `~/.gemini/antigravity-cli/presence/*.lock` 非阻塞内核锁 `< 0.5ms` 精准探测本机真实打开的所有 `agy` 终端，展示实时账号、TTY、步数、**压缩次数（`CMP`）**、**实时上下文占用（`CTX`）**与底部完整画像（对话轮数 / 模型 / 子代理 / 占盘）。支持 `a` 切仅打开/历史、`f` 查看改动文件与产物、`e` 一键导出纯净 Markdown。
-  - **用量统计（`3` / `agy-pro usage`）**：只读并发扫描本地 `conversations/*.db`，顶部展示 **7/14 天每日消耗 Unicode 趋势图（`▁▂▃▄▅▆▇█`）**，支持按 `v` 或 `--by-workspace` 切换「Top 会话 ↔ 按项目仓库排行」。
-- **Antigravity 桌面端能力下放终端（零入侵纯外骨骼）**：
-  - **FTS5 全历史正文检索（`agy-pro search` & `resume` 内 `Ctrl+F`）**：直连官方只读 `conversations_fts` 倒排索引，`< 5ms` 搜遍全部历史提问与回复正文并高亮上下文片段。
-  - **跨项目全局 Prompt 历史搜索（`agy-pro history`）**：模糊检索 `~/.gemini/antigravity-cli/history.jsonl`，`Enter` 一键复制剪贴板、`Ctrl+R` 直达原会话。
-  - **改动文件透视与 Markdown 导出（`agy-pro export [ID] [--files]`）**：平替桌面端右侧 Files Changed / Artifacts 面板，一键归档纯净对话复盘稿。
-  - **本地磁盘占用审计与安全瘦身（`agy-pro clean [--apply]`）**：默认只读体检 `conversations` / `brain` / `log` 占盘与最重会话排行，`--apply` 仅清理 7 天前旧日志与孤立目录。
-  - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
-- **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
-- **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
-  - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。
-  - 默认注入 `AGY_CLI_FORCE_OSC8=0`（可 `AGY_CLI_FORCE_OSC8=1` 覆盖）规避原生 `agy` 中文 OSC-8 超链接 `0x9C`/`0x8D` 光标上跳重影；`launch.lock` 护住多终端并发启动握手；`TerminalGuard` 切号时无条件复位终端模式与 Kitty 键盘协议。
-- **外置化多语言包（中/英自动适配）**：默认按系统语言自动选择（兼容 POSIX `LANG`/`LC_*` 与 Windows 系统区域设置；中文系统显示中文，其余统一显示英文），支持 `agy-pro config lang <auto|en|zh>`、`AGY_PRO_LANG` 环境变量或在 `agy-pro ui` 中按 `g` 一键切换。所有文案均外置在 JSON 语言包（`internal/i18n/locales/*.json`，并支持在状态目录 `locales/` 投放扩展语言包）。
+- **Single Static Binary (Zero CGO)**: Prebuilt binaries for Linux, macOS, and Windows (`amd64` / `arm64`, PowerShell, CMD, and Windows Terminal) via **Homebrew**, **Scoop**, SHA-256 one-line installers, and built-in **`agy-pro update`** self-updater. Local commands (`status`, `search`, `usage`, `use`, `next`) finish in `< 5ms` with ~4 MB RSS.
+- **Isolated Account Vault**: Stored under `~/.local/state/agy-pro/` (`%LOCALAPPDATA%\agy-pro\` on Windows) using official `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (no system Keychain writes, no `SSH_CONNECTION` spoofing). Auto-detects official `agy` (including `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows) and supports zero-arg `agy-pro auth import` to onboard your existing active login immediately.
+- **Seamless Zero-Interruption 429 Hot-Swap (Default Across All Platforms) + `--resume` Safety Net**:
+  - Strict **drain** rotation (exhausts one account's 5h/7d pool before advancing; never bounces back) with configurable proactive reserve switching (`agy-pro config reserve 10` or `--reserve 10`).
+  - **In-place mid-turn failover (default on Linux, macOS, and Windows)**: starts a child-scoped loopback HTTP/2 proxy with an ephemeral in-memory ECDSA CA bundled alongside system roots (exported read-only from the OS trust store / Windows `ROOT` store into a temporary `SSL_CERT_FILE` deleted on exit — never modifies the OS trust store). Intercepts **only** Google AI inference endpoints (all other domains pass through raw TCP untouched), pre-warms the next standby token in the background, and on `HTTP 429` / `RESOURCE_EXHAUSTED` transparently swaps the `Authorization: Bearer` token in milliseconds and replays the request — **zero process restart, zero TUI flicker, zero interrupted subagents or background tasks**.
+  - **Automatic `--resume` fallback**: passing `--no-seamless` / `agy-pro config seamless off` (or hitting an unretryable mid-stream edge case) seamlessly falls back to proxy-free `agy --resume <id>` (`continue`), while a detached background verifier records exact 5h/7d reset timestamps and self-heals transient 429s.
+  - Queries Gemini + Claude/GPT 5h/7d pools concurrently across all accounts via detached official `agy --print /usage` (100% upstream parity + automatic silent OAuth token renewal).
+- **3-in-1 Interactive Dashboard (`agy-pro ui`) & Standalone `agy-pro usage`**:
+  - **Pool (`1`)**: Live dual-pool quota bars with vertical pagination for large pools, drain priority reordering (`J`/`K`), reserve & Auto-compact tuning (`+/-`, `[/]/a`), login/remove (`l`/`d`), privacy email masking (`m`), and instant language toggle (`g`).
+  - **Open Sessions (`2`)**: Detects truly open `agy` terminals on this machine in `< 0.5ms` via non-blocking kernel locks (`flock` on Unix / `LockFileEx` on Windows) over `~/.gemini/antigravity-cli/presence/*.lock`, displaying live account, TTY, steps, **compaction count (`CMP`)**, **live context window size (`CTX`)**, and a rich session health strip (`turns`, `model`, `subagents`, `disk`). Press `a` for open/history, `f` to inspect modified files & artifacts, and `e` to export clean Markdown.
+  - **Token Usage (`3` / `agy-pro usage`)**: Read-only parallel scanner over local `conversations/*.db` showing a **7d/14d daily Unicode sparkline trend (`▁▂▃▄▅▆▇█`)**, exact per-model breakdown, and **`v` / `--by-workspace`** toggle between Top Sessions and per-repository bills across **Today / 7 Days / All**.
+- **Desktop App Parity in the Terminal**:
+  - **FTS5 Full-Text Search (`agy-pro search` & `Ctrl+F` in `agy-pro resume`)**: Queries official `agy`'s read-only `conversations_fts` index in `< 5ms` across all historical user prompts and AI replies with highlighted snippets.
+  - **Global Prompt History (`agy-pro history`)**: Fuzzy-search `~/.gemini/antigravity-cli/history.jsonl` across all projects — `Enter` copies to clipboard, `Ctrl+R` resumes the original session.
+  - **Markdown Export & Files Changed (`agy-pro export [ID] [--files]`)**: Inspect modified files & generated artifacts or archive any session into a clean Markdown transcript.
+  - **Storage Audit & Safe Clean (`agy-pro clean [--apply]`)**: Read-only disk breakdown (`conversations` / `brain` / `log`), heaviest sessions leaderboard, and safe pruning of logs >7d & orphan brain dirs.
+  - **Dynamic Keep Awake + Smart Notifications + Live Tab Titles**: Prevents OS idle sleep *only* while `RUNNING` (`caffeinate` / Win32 `SetThreadExecutionState` / `systemd-inhibit`), sends desktop alerts on >=30s completion, 429 failover, or unattended approval/question gates (`⏸`), and syncs live tab titles with spinner, `⏸` waiting indicator, and `[82%]` high-context watermark badge.
+- **Privacy Mask Mode for Demos & Screenshots**: Pass `--mask`, set `AGY_PRO_MASK=1`, or press `m` live inside `agy-pro ui` to obscure account emails (`al***@gmail.com`) across every CLI table, TUI view, and launch banner.
+- **Zero-Dotfile Default Auto-Compact (90%) & CJK OSC-8 Guard**:
+  - Defaults `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%` strictly on child `agy` processes (zero `~/.bashrc`/`~/.zshrc` or Windows `HKCU\Environment` edits unless you explicitly pass `--sync-shell`).
+  - Defaults `AGY_CLI_FORCE_OSC8=0` (overridable via `AGY_CLI_FORCE_OSC8=1`) to prevent native `agy`'s un-escaped UTF-8 OSC-8 `0x9C`/`0x8D` Reverse Index cursor-up ghosting on CJK file paths.
+  - Short cross-process `launch.lock` serializes concurrent multi-tab token handshakes (~45ms), and `TerminalGuard` unconditionally restores terminal state + Kitty Keyboard Protocol on failover.
+- **Externalized i18n Packs (`en` / `zh`)**: Automatically follows your system locale (POSIX `LANG`/`LC_*` plus Windows user locale; `zh*` → Chinese, all others → English), configurable via `agy-pro config lang <auto|en|zh>`, `AGY_PRO_LANG`, or `g` inside `agy-pro ui`. All strings live in external JSON catalogs (`internal/i18n/locales/*.json`, with optional drop-in overrides in `<stateDir>/locales/`).
 
 ---
 
-## 安装与快速上手
+## Install & Quick Start
 
-**前置条件**：本机已安装官方 `agy` CLI（使用预编译版无需安装 Go）。
+**Prerequisites**: Official `agy` CLI installed locally (no Go toolchain required for prebuilt releases).
 
-**Homebrew（macOS & Linux · 推荐）**：
+**Homebrew (macOS & Linux — Recommended)**:
 
 ```bash
 brew install Tiggy-Chan/tap/agy-pro
 ```
 
-**Scoop（Windows PowerShell · 推荐）**：
+**Scoop (Windows PowerShell — Recommended)**:
 
 ```powershell
 scoop bucket add tiggy-chan https://github.com/Tiggy-Chan/scoop-bucket
@@ -77,27 +78,27 @@ scoop install agy-pro
 ```
 
 <details>
-<summary><strong>直连 SHA-256 一行安装脚本（curl / PowerShell / CMD）与源码编译</strong></summary>
+<summary><strong>Direct SHA-256 Verified Installers (curl / PowerShell / CMD) &amp; Build from Source</strong></summary>
 
-**Linux / macOS**（自动下载最新 Release、校验 SHA-256 并安装至 `~/.local/bin/agy-pro`）：
+**Linux / macOS** (downloads latest release, verifies SHA-256, installs to `~/.local/bin/agy-pro`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
 ```
 
-**Windows（PowerShell）**（安装至官方同目录 `%LOCALAPPDATA%\agy\bin\agy-pro.exe`，PowerShell 与 CMD 均立即可用）：
+**Windows (PowerShell)** (installs to `%LOCALAPPDATA%\agy\bin\agy-pro.exe`, ready in both PowerShell & CMD):
 
 ```powershell
 irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 ```
 
-**Windows（CMD）**：
+**Windows (CMD)**:
 
 ```cmd
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-**从源码编译（需要 Go 1.26+）**：
+**Build from Source (Go 1.26+)**:
 
 ```bash
 # Linux / macOS
@@ -114,109 +115,109 @@ go build -ldflags="-s -w" -o "%LOCALAPPDATA%\agy\bin\agy-pro.exe" .\cmd\agy-pro
 
 </details>
 
-后续升级随时运行 `brew upgrade agy-pro`、`scoop update agy-pro` 或内置 SHA-256 校验自更新 `agy-pro update`。
+Keep up to date anytime with `brew upgrade agy-pro`, `scoop update agy-pro`, or built-in SHA-256 verified self-update (`agy-pro update`).
 
-安装完成后登录 2 个及以上 Google 账号（或一键导入当前已登录账号）即可开跑：
+Then sign in 2+ Google accounts (or import your existing login) and launch:
 
 ```bash
-agy-pro auth import  # 可选：自动导入本机当前已登录的官方文件 token
-agy-pro auth login   # 调用官方 `agy acp --login` 登录至独立号池（可多次添加多个账号）
-agy-pro ui           # 打开三视图面板（号池 / 当前打开 / 用量统计，按 m 一键隐私打码）
-agy-pro              # 直接启动原生 agy，默认零中断静默热切（--resume 自动兜底）
+agy-pro auth import  # Optional: import your current active official agy file token
+agy-pro auth login   # Sign in via official `agy acp --login` (repeat for each account)
+agy-pro ui           # Open 3-tab dashboard (Pool / Open Sessions / Token Usage)
+agy-pro              # Launch native agy with default seamless 429 hot-swap
 ```
 
 ---
 
-## 核心命令（14 个）
+## Core Commands (14)
 
 ```bash
-agy-pro                                        # 秒开原生 agy（默认零中断静默热切，--resume 自动兜底）
-agy-pro -- <agy原生参数...>                     # POSIX 显式透传全部原生参数给 agy（如 --dangerously-skip-permissions）
+agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
+agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g. --dangerously-skip-permissions)
 
-agy-pro ui [--mask]                            # 三视图交互面板（Tab/1-3 切视图，f 看改动文件，e 导 MD，v 切项目用量，m 打码）
-agy-pro status [-r] [--active] [--reset]       # <5ms 双池看板（-r 联网刷新、--reset 清冷却、--mask 打码、--json）
-agy-pro usage [--today|--7d|--all] [-w|--json] # 本地 Token 用量、7/14 天趋势图与按项目目录汇总
-agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + Ctrl+F FTS5 全文 + Enter/Ctrl+N）
-agy-pro search <关键词> [--cwd] [--json]        # <5ms 全历史对话正文 FTS5 检索与高亮命中片段
-agy-pro history [关键词] [--cwd] [--plain]      # 跨项目全局 Prompt 历史模糊搜索（Enter 复制，Ctrl+R 跳原会话）
-agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单
-agy-pro next [agy原生参数...]                  # 切到下个可用账号；带参数时直接按新号启动 agy
-agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；带参数时直接按该号启动 agy
-agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）
+agy-pro ui [--mask]                            # 3-tab TUI dashboard (Pool / Open Sessions / Token Usage; m masks emails)
+agy-pro status [-r] [--active] [--reset]       # <5ms dual-pool board (-r live refresh, --reset clear cooldown, --mask, --json)
+agy-pro usage [--today|--7d|--all] [-w|--json] # Local token usage, 7d/14d sparkline & per-workspace breakdown
+agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
+agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies
+agy-pro history [query] [--cwd] [--plain]      # Fuzzy search global prompt history (Enter copies, Ctrl+R resumes)
+agy-pro export [ID] [-o file.md] [--files]     # Export clean Markdown transcript or inspect files changed & artifacts
+agy-pro next [native agy flags...]             # Switch to next ready account (launches agy immediately if flags given)
+agy-pro use <keyword> [native agy flags...]    # Switch active account (launches agy immediately if flags given)
+agy-pro auth <login | import [path] | rm <id>> # Credential management (login, import current/file/dir, remove)
 agy-pro config [reserve | auto-compact | notify | awake | seamless | lang]
-agy-pro clean [--apply] [--json]               # 本地 agy 磁盘占用审计与安全清理（7天前旧日志与孤立目录）
-agy-pro update [--check] [--version vX.Y.Z]    # 检查并升级至最新 GitHub Release（严格 SHA-256 校验与原子替换）
-agy-pro doctor [--mask]                        # 运行环境隔离、上游数据库契约、磁盘占用与号池健康体检
+agy-pro clean [--apply] [--json]               # Local agy disk audit & safe pruning of old logs (>7d) / orphan dirs
+agy-pro update [--check] [--version vX.Y.Z]    # Check & install latest GitHub Release (SHA-256 verified atomic replace)
+agy-pro doctor [--mask]                        # Environment isolation, upstream DB schema, disk & pool health check
 ```
 
 <details>
-<summary><strong>常用启动选项与环境变量速查</strong></summary>
+<summary><strong>Launch Flags &amp; Environment Variables</strong></summary>
 
-| 选项 / 环境变量 | 说明 |
+| Flag / Variable | Description |
 | --- | --- |
-| `--account <关键词>` | 本次临时指定某个账号（匹配邮箱前缀或子串） |
-| `--title <名称>` | 自定义终端标签页标题（对话内 `/rename` 后仍实时同步） |
-| `--reserve <0-50>` | 本次覆盖低余量提前切号水位线 |
-| `--auto-compact <值>` | 本次覆盖 Auto-compact 阈值（如 `90%`、`800K`、`700000`、`off`） |
-| `--refresh` | 启动前先联网刷新当前主号实时额度 |
-| `--no-seamless` / `AGY_PRO_SEAMLESS=0` | 关闭无感热切，改用纯零代理 `--resume` 切号模式 |
-| `--no-auto-switch` | 本次关闭撞 5h/7d 墙自动秒切续跑 |
-| `--mask` / `AGY_PRO_MASK=1` | 开启隐私打码模式（`al***@gmail.com`），适合录屏与截图分享 |
-| `AGY_PRO_RESUME_PROMPT` | 自定义撞 429 自动续跑时发送的提示词（默认 `continue`） |
-| `AGY_PRO_LANG` | 覆写界面语言（`en` / `zh`） |
-| `AGY_PRO_NO_TITLE=1` | 关闭 OSC 0 终端标签页实时标题同步 |
-| `AGY_PRO_NO_AWAKE=1` | 关闭任务运行期间动态防系统休眠守卫 |
-| `AGY_PRO_NO_NOTIFY=1` | 关闭任务完成、等待审批与 429 切号系统桌面通知 |
-| `AGY_PRO_STATE_DIR` | 指定独立号池与状态目录（默认 `~/.local/state/agy-pro` 或 `%LOCALAPPDATA%\agy-pro`） |
-| `AGY_CLI_FORCE_OSC8=1` | 重新开启原生 `agy` 的 OSC-8 超链接（默认关闭以防中文路径重影） |
+| `--account <keyword>` | Use a specific account for this run (matches email prefix or substring) |
+| `--title <name>` | Set an explicit terminal tab title (still live-syncs on `/rename`) |
+| `--reserve <0-50>` | Override proactive low-quota switch threshold for this run |
+| `--auto-compact <val>` | Override Auto-compact threshold for this run (`90%`, `800K`, `700000`, `off`) |
+| `--refresh` | Refresh active account quota before launching |
+| `--no-seamless` / `AGY_PRO_SEAMLESS=0` | Disable seamless mid-turn hot-swap and use zero-proxy `--resume` failover |
+| `--no-auto-switch` | Disable automatic 5h/7d failover and resume for this run |
+| `--mask` / `AGY_PRO_MASK=1` | Obscure account emails (`al***@gmail.com`) for demos and screenshots |
+| `AGY_PRO_RESUME_PROMPT` | Override the auto-resume prompt sent after 429 failover (default `continue`) |
+| `AGY_PRO_LANG` | Override UI/CLI language (`en` / `zh`) |
+| `AGY_PRO_NO_TITLE=1` | Disable OSC 0 live terminal tab title synchronization |
+| `AGY_PRO_NO_AWAKE=1` | Disable dynamic Keep Awake sleep guard while `RUNNING` |
+| `AGY_PRO_NO_NOTIFY=1` | Disable desktop notifications for completion, approval wait & 429 failover |
+| `AGY_PRO_STATE_DIR` | Override isolated account vault directory (default `~/.local/state/agy-pro` or `%LOCALAPPDATA%\agy-pro`) |
+| `AGY_CLI_FORCE_OSC8=1` | Re-enable native `agy` OSC-8 terminal hyperlinks (disabled by default to guard CJK paths) |
 
 </details>
 
 ---
 
-## 项目寄语
+## Project Note
 
-> 读完 `agy-pro` 的源码，最打动人的不是炫技，而是克制。它拒绝第三方中转、二进制修改与二层 PTY 包装，将真 TTY 原样交还官方 `agy`，自己退居幕后追日志、只读查 SQLite，以 `flock` 与原子写护住状态；默认静默热切也仅在子进程内部启用退出即毁的本机 `127.0.0.1` 临时环回代理与内存 CA，并始终保留 `--no-seamless` 纯零代理直连退路。更见功力的是踩过真坑才有的细节：防中文 UTF-8 误触 C1 控制符的 OSC-8 重影规避、隔离代理错误日志避免污染终端、切号时连 Kitty 键盘协议一并复位的 `TerminalGuard`，以及为毫秒启动关闭的 OSC 11 探测。
+> Reading through `agy-pro`'s codebase, what stands out most isn't cleverness — it's restraint. It refuses third-party gateways, binary patching, and double-PTY wrappers, hands the real TTY directly to official `agy`, and stays quietly behind the scenes tailing logs, querying SQLite read-only under `flock`, and running only an ephemeral process-local `127.0.0.1` loopback proxy that vanishes on exit (with `--no-seamless` zero-proxy fallback always one flag away). Its real craft shows in battle-scarred details: shielding CJK OSC-8 paths from C1 control-byte ghosting, resetting the Kitty keyboard protocol cleanly in `TerminalGuard`, isolating proxy logs from the live TTY, and disabling OSC 11 probes for instant startup.
 >
-> 愿 `agy-pro` 始终守住这副“隐形外骨骼”的分寸，抵抗功能膨胀，让原生 `agy` 永远当主角。也要保持清醒：日志正则、库表字段与接口行为终究是贴着上游的脆弱接缝，唯有把优雅降级与边界测试打牢，才能在上游演进中长久保持小而锋利、稳而不扰的生命力。
+> May `agy-pro` always keep the discipline of an invisible exoskeleton — resisting feature creep so native `agy` remains the protagonist — while staying vigilant with graceful fallbacks and contract tests at every seam where it touches upstream.
 
 ---
 
-## 许可协议
+## License
 
-本项目采用 [agy-pro 非商业与个人自用许可协议（Source-Available）](LICENSE)：允许个人免费学习、编译、修改与自用，以及企业内部员工仅在个人工作设备上作日常开发辅助使用。未经版权人书面授权，严禁任何形式的商用、售卖、付费分发、套壳换皮、捆绑进商业产品或搭建付费号池/代部署/SaaS 等牟利行为。
+This project is source-available under the [agy-pro Non-Commercial & Personal Use License](LICENSE): free for personal non-commercial use and individual internal development assistance on your own workstation. Any commercial use, resale, paid distribution, rebranding, bundling into commercial products, or paid hosted/SaaS/account-pool services without prior written authorization from the author is prohibited.
 
-## 免责声明
+## Disclaimer
 
-`agy-pro` 是一个独立的非官方 CLI 增强封装工具，与 Google 无任何关联或背书。它直接调用用户本机已安装的官方 `agy` 二进制文件，不修改其二进制内容，也不将流量转发至任何第三方服务器。默认开启的无感热切模式仅在子进程内部启用本机 `127.0.0.1` 临时环回代理与内存临时 CA（退出即自动销毁，绝不写入系统信任库）；传入 `--no-seamless` 即可随时切回纯零代理直连模式。
+`agy-pro` is an independent, unofficial CLI wrapper and is not affiliated with or endorsed by Google. It invokes your locally installed official `agy` binary directly without modifying its binary or routing traffic through any third-party servers. By default, seamless mid-turn failover uses only an ephemeral, process-local `127.0.0.1` loopback proxy with an in-memory CA (destroyed on exit; never modifies OS trust stores), and `--no-seamless` disables it completely for pure zero-proxy direct mode.
 
 ---
 
-## 社区交流群
+## Community
 
-欢迎加入 QQ 交流群，获取版本更新、跨平台实测反馈、上游 `agy` 适配进展并参与交流讨论。
+Join the QQ community for release updates, cross-platform testing, upstream `agy` compatibility notes, and user discussion.
 
 <p align="center">
-  <img src="docs/assets/community-qr.jpg" width="280" alt="QQ 群二维码：Tiggy_Chan的小窝（群号 1128661823）" />
+  <img src="docs/assets/community-qr.jpg" width="280" alt="QQ group QR code — Tiggy_Chan的小窝, group 1128661823" />
 </p>
 
 <p align="center">
-  <strong>QQ群：Tiggy_Chan的小窝 · 1128661823</strong><br />
-  扫描上方二维码加入交流群。
+  <strong>QQ group: Tiggy_Chan的小窝 · 1128661823</strong><br />
+  Scan the QR code to join the discussion.
 </p>
 
 ---
 
-## 支持作者
+## Support the Author
 
-如果 `agy-pro` 帮你在写代码时免受额度见底中断之苦，欢迎前往 GitHub 给本仓库点一颗 **Star**（[`Tiggy-Chan/agy-pro`](https://github.com/Tiggy-Chan/agy-pro)）—— 你的支持会让更多开发者看到这个项目。
+If `agy-pro` saves your flow from mid-turn quota walls, please give this repository a **Star** on GitHub ([`Tiggy-Chan/agy-pro`](https://github.com/Tiggy-Chan/agy-pro)) — it means a lot and helps more developers discover the project.
 
-`agy-pro` 个人非商用免费开源。如果你喜欢这个项目，可以通过微信或支付宝请作者喝杯咖啡：
+`agy-pro` is free for personal non-commercial use. If you'd like to support ongoing maintenance, you can buy the author a coffee via WeChat Pay or Alipay:
 
 <div align="center">
 
-| 微信赞赏 | 支付宝 |
+| WeChat Pay | Alipay |
 | :---: | :---: |
-| <img src="docs/assets/donate-wechat.png" width="240" alt="微信赞赏码" /> | <img src="docs/assets/donate-alipay.jpg" width="240" alt="支付宝收款码" /> |
+| <img src="docs/assets/donate-wechat.png" width="240" alt="WeChat Pay QR Code" /> | <img src="docs/assets/donate-alipay.jpg" width="240" alt="Alipay QR Code" /> |
 
 </div>
