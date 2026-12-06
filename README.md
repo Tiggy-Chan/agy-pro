@@ -165,7 +165,8 @@ agy-pro doctor [--mask]                        # Environment isolation, upstream
 | `--mask` / `AGY_PRO_MASK=1` | Obscure account emails (`al***@gmail.com`) for demos and screenshots |
 | `AGY_PRO_RESUME_PROMPT` | Override the auto-resume prompt sent after 429 failover (default `continue`) |
 | `AGY_PRO_LANG` | Override UI/CLI language (`en` / `zh`) |
-| `AGY_PRO_NO_TITLE=1` | Disable OSC 0 live terminal tab title synchronization |
+| `AGY_PRO_NO_TITLE=1` | Disable OSC 0 terminal tab title updates |
+| `AGY_PRO_LIVE_TITLE=1` | Opt into continuous mid-session OSC 0 tab spinner updates (paused while `agy` runs by default to prevent TTY CSI interleaving ghosting) |
 | `AGY_PRO_NO_AWAKE=1` | Disable dynamic Keep Awake sleep guard while `RUNNING` |
 | `AGY_PRO_NO_NOTIFY=1` | Disable desktop notifications for completion, approval wait & 429 failover |
 | `AGY_PRO_STATE_DIR` | Override isolated account vault directory (default `~/.local/state/agy-pro` or `%LOCALAPPDATA%\agy-pro`) |

@@ -2,6 +2,7 @@ package seamless
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
@@ -505,5 +507,63 @@ func TestCABundleIncludesSystemRootsAndEphemeralCA(t *testing.T) {
 	// Must contain at least multiple system root CAs (Linux/macOS PEM or Windows ROOT store) + our ephemeral CA
 	if certCount < 2 {
 		t.Fatalf("expected bundle to contain system root CAs + ephemeral CA, found only %d cert(s)", certCount)
+	}
+}
+
+func TestEphemeralCALongSessionLeafRotation(t *testing.T) {
+	now := time.Date(2026, 12, 5, 17, 55, 52, 0, time.UTC)
+	ca, err := newEphemeralCAWithClock(func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("newEphemeralCAWithClock failed: %v", err)
+	}
+
+	if got := ca.cert.NotAfter.Sub(now); got < 364*24*time.Hour {
+		t.Fatalf("expected long-lived ephemeral CA (>=364d), got %v", got)
+	}
+
+	host := "daily-cloudcode-pa.googleapis.com"
+	leaf1, err := ca.LeafForHost(host)
+	if err != nil {
+		t.Fatalf("first LeafForHost failed: %v", err)
+	}
+	x1, err := x509.ParseCertificate(leaf1.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf1: %v", err)
+	}
+	if got := x1.NotAfter.Sub(now); got < 29*24*time.Hour {
+		t.Fatalf("expected leaf lifetime >=29d, got %v", got)
+	}
+
+	// Simulate session open for 26 hours (previously failed at 24h!): cached leaf must still verify.
+	now = now.Add(26 * time.Hour)
+	leaf26h, err := ca.LeafForHost(host)
+	if err != nil {
+		t.Fatalf("LeafForHost at +26h failed: %v", err)
+	}
+	if leaf26h != leaf1 {
+		t.Fatalf("expected cached leaf reused well before expiry at +26h")
+	}
+	if _, err := x1.Verify(x509.VerifyOptions{DNSName: host, Roots: ca.CertPool(), CurrentTime: now}); err != nil {
+		t.Fatalf("leaf1 failed verification at +26h: %v", err)
+	}
+
+	// Advance past 30-day leaf lifetime -> LeafForHost must automatically mint and cache a fresh leaf.
+	now = now.Add(30 * 24 * time.Hour)
+	leafRotated, err := ca.LeafForHost(host)
+	if err != nil {
+		t.Fatalf("rotated LeafForHost failed: %v", err)
+	}
+	if leafRotated == leaf1 {
+		t.Fatalf("expected expiring leaf to be rotated after 30 days")
+	}
+	x2, err := x509.ParseCertificate(leafRotated.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse rotated leaf: %v", err)
+	}
+	if x2.SerialNumber.Cmp(x1.SerialNumber) == 0 {
+		t.Fatalf("expected fresh serial number on rotated leaf")
+	}
+	if _, err := x2.Verify(x509.VerifyOptions{DNSName: host, Roots: ca.CertPool(), CurrentTime: now}); err != nil {
+		t.Fatalf("rotated leaf failed verification at +31d: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -490,8 +491,16 @@ func RunInteractiveOnce(
 			awakeGuard.SetActive(meta.Running)
 		}
 	}
+	prevLogOut := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(prevLogOut)
+
 	titleSync.Start()
 	defer titleSync.Restore()
+	// Pause OSC 0 writes while child `agy` owns the TTY (unless AGY_PRO_LIVE_TITLE=1):
+	// concurrent writes to the shared PTY slave can be spliced by the kernel into child
+	// CSI/UTF-8 sequences and cause duplicate display / TUI ghosting.
+	titleSync.SetChildActive(true)
 
 	cmd := exec.Command(agyBin, agyArgs...)
 	if len(env) > 0 {
@@ -547,8 +556,13 @@ func RunInteractiveOnce(
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 
-	spinTicker := time.NewTicker(120 * time.Millisecond)
-	defer spinTicker.Stop()
+	var spinTicker *time.Ticker
+	var spinC <-chan time.Time
+	if titleSync.LiveWritesEnabled() {
+		spinTicker = time.NewTicker(120 * time.Millisecond)
+		spinC = spinTicker.C
+		defer spinTicker.Stop()
+	}
 
 	// Fast 50ms startup handshake poll so launch.lock is released immediately after agy loads token (~45ms).
 	var handshakeTicker *time.Ticker
@@ -591,7 +605,7 @@ loop:
 				handshakeTicker.Stop()
 				handshakeC = nil
 			}
-		case <-spinTicker.C:
+		case <-spinC:
 			titleSync.TickSpinner()
 		case vr := <-verifyCh:
 			verifying = false
@@ -602,8 +616,9 @@ loop:
 				if vr.q != nil && vr.q.Error == "" {
 					verifiedQuota = vr.q
 				}
-				titleSync.SetSwitching()
 				waitErr = stopChildGraceful(cmd.Process, waitCh, 1500*time.Millisecond)
+				titleSync.SetChildActive(false)
+				titleSync.SetSwitching()
 				break loop
 			}
 		case <-ticker.C:
@@ -667,8 +682,9 @@ loop:
 				quotaHit = true
 				exhaustionKind = "fast"
 				quotaText = fatalLine
-				titleSync.SetSwitching()
 				waitErr = stopChildGraceful(cmd.Process, waitCh, 1500*time.Millisecond)
+				titleSync.SetChildActive(false)
+				titleSync.SetSwitching()
 				break loop
 			}
 			// Non-fatal 429 path: verify live quota quietly without interrupting agy unless confirmed
@@ -688,6 +704,7 @@ loop:
 	}
 
 	releaseLaunch()
+	titleSync.SetChildActive(false)
 	guard.Restore()
 
 	_, cID, aEm, _ := ScanLog(logPath, logOffset)

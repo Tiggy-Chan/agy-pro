@@ -21,18 +21,47 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
+const (
+	// EphemeralCA lives strictly in memory for a single agy-pro session and is deleted on exit,
+	// so give the root CA and leaf certs generous lifetimes while still auto-rotating leaves
+	// before expiry so multi-day/week sessions never hit x509 certificate expiration errors.
+	ephemeralCALifetime   = 365 * 24 * time.Hour
+	ephemeralLeafLifetime = 30 * 24 * time.Hour
+	ephemeralLeafRenewGap = 1 * time.Hour
+)
+
+type cachedLeaf struct {
+	cert     *tls.Certificate
+	notAfter time.Time
+}
+
 // EphemeralCA holds an in-memory per-session root CA and issues cached leaf certificates
 // strictly for intercepted loopback proxy connections (never touching the OS trust store).
 type EphemeralCA struct {
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
 	certPEM []byte
+	nowFn   func() time.Time
 
 	mu    sync.Mutex
-	cache map[string]*tls.Certificate
+	cache map[string]cachedLeaf
+}
+
+func (ca *EphemeralCA) now() time.Time {
+	if ca != nil && ca.nowFn != nil {
+		return ca.nowFn()
+	}
+	return time.Now()
 }
 
 func NewEphemeralCA() (*EphemeralCA, error) {
+	return newEphemeralCAWithClock(time.Now)
+}
+
+func newEphemeralCAWithClock(nowFn func() time.Time) (*EphemeralCA, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate CA key: %w", err)
@@ -41,7 +70,7 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	now := nowFn()
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -49,7 +78,7 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 			Organization: []string{"agy-pro"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
-		NotAfter:              now.Add(48 * time.Hour),
+		NotAfter:              now.Add(ephemeralCALifetime),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -68,7 +97,8 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 		cert:    cert,
 		key:     key,
 		certPEM: pemBytes,
-		cache:   make(map[string]*tls.Certificate),
+		nowFn:   nowFn,
+		cache:   make(map[string]cachedLeaf),
 	}, nil
 }
 
@@ -160,10 +190,11 @@ func (ca *EphemeralCA) LeafForHost(host string) (*tls.Certificate, error) {
 		host = "localhost"
 	}
 
+	now := ca.now()
 	ca.mu.Lock()
-	if c, ok := ca.cache[host]; ok {
+	if entry, ok := ca.cache[host]; ok && entry.cert != nil && now.Add(ephemeralLeafRenewGap).Before(entry.notAfter) {
 		ca.mu.Unlock()
-		return c, nil
+		return entry.cert, nil
 	}
 	ca.mu.Unlock()
 
@@ -175,14 +206,17 @@ func (ca *EphemeralCA) LeafForHost(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	notAfter := now.Add(ephemeralLeafLifetime)
+	if notAfter.After(ca.cert.NotAfter) {
+		notAfter = ca.cert.NotAfter
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName: host,
 		},
 		NotBefore:   now.Add(-5 * time.Minute),
-		NotAfter:    now.Add(24 * time.Hour),
+		NotAfter:    notAfter,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -201,7 +235,7 @@ func (ca *EphemeralCA) LeafForHost(host string) (*tls.Certificate, error) {
 	}
 
 	ca.mu.Lock()
-	ca.cache[host] = tlsCert
+	ca.cache[host] = cachedLeaf{cert: tlsCert, notAfter: notAfter}
 	ca.mu.Unlock()
 	return tlsCert, nil
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 )
@@ -21,18 +22,26 @@ const (
 var tabSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const (
-	tabIdlePrefix         = "✦"
-	tabWaitingPrefix      = "⏸"
-	tabSwitchingPrefix    = "↻"
-	tabTitleMaxCols       = 28
-	tabHighContextMinPct  = 75
+	// Use U+00B7 (UTF-8: 0xC2 0xB7, zero C1 control bytes). Avoid glyphs such as '✦'
+	// (U+2726 = 0xE2 0x9C 0xA6) whose raw UTF-8 continuation byte 0x9C is interpreted
+	// as an 8-bit C1 String Terminator (ST) by macOS Terminal.app inside OSC 0 sequences.
+	tabIdlePrefix        = "·"
+	tabWaitingPrefix     = "⏸"
+	tabSwitchingPrefix   = "↻"
+	tabTitleMaxCols      = 28
+	tabHighContextMinPct = 75
 )
 
-// TabTitleSync updates the terminal window/tab title via OSC 0 (\x1b]0;...\x07)
-// without wrapping agy in a PTY proxy, and cleanly restores the prior title on exit.
+// TabTitleSync tracks the active session title for notifications and updates the terminal
+// window/tab title via OSC 0 (\x1b]0;...\x07) strictly when child `agy` does not own the TTY
+// (before launch, after exit/failover), preventing concurrent kernel PTY write interleaving
+// into child ANSI/CSI frames (which causes duplicate display / TUI ghosting).
+// Users who explicitly want continuous in-flight OSC 0 spinner updates can set AGY_PRO_LIVE_TITLE=1.
 type TabTitleSync struct {
 	w             io.Writer
 	enabled       bool
+	liveWrites    bool
+	writesPaused  bool
 	pushed        bool
 	fallbackTitle string
 	customTitle   string
@@ -49,10 +58,13 @@ func NewTabTitleSync(w io.Writer, isTTY bool, customTitle, fallbackTitle string)
 	enabled := isTTY && w != nil &&
 		os.Getenv("AGY_PRO_NO_TITLE") != "1" &&
 		!strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
+	liveEnv := strings.TrimSpace(os.Getenv("AGY_PRO_LIVE_TITLE"))
+	liveWrites := liveEnv == "1" || strings.EqualFold(liveEnv, "true")
 
 	s := &TabTitleSync{
 		w:             w,
 		enabled:       enabled,
+		liveWrites:    liveWrites,
 		fallbackTitle: sanitizeTabTitle(fallbackTitle),
 		customTitle:   sanitizeTabTitle(customTitle),
 	}
@@ -95,6 +107,26 @@ func (s *TabTitleSync) ensurePushed() {
 		_, _ = s.w.Write([]byte("\x1b[22;0t"))
 		s.pushed = true
 	}
+}
+
+// LiveWritesEnabled reports whether continuous OSC 0 writes while child `agy` is active
+// were explicitly opted into via AGY_PRO_LIVE_TITLE=1.
+func (s *TabTitleSync) LiveWritesEnabled() bool {
+	return s != nil && s.enabled && s.liveWrites
+}
+
+// SetChildActive pauses OSC 0 TTY writes while child `agy` owns stdout (unless
+// AGY_PRO_LIVE_TITLE=1 was explicitly requested), while continuing to track title/state
+// in memory for desktop notifications and failover banners.
+func (s *TabTitleSync) SetChildActive(active bool) {
+	if s == nil {
+		return
+	}
+	if active && !s.liveWrites {
+		s.writesPaused = true
+		return
+	}
+	s.writesPaused = false
 }
 
 func (s *TabTitleSync) Start() {
@@ -241,11 +273,55 @@ func (s *TabTitleSync) CurrentTitle() string {
 	return s.fallbackTitle
 }
 
+func containsOSCUnsafeByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0x1b || b == 0x07 || b == 0x9c {
+			return true
+		}
+	}
+	return false
+}
+
+func stripOSCUnsafeRunes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var buf [utf8.UTFMax]byte
+	for _, r := range s {
+		n := utf8.EncodeRune(buf[:], r)
+		unsafe := false
+		for i := 0; i < n; i++ {
+			if buf[i] == 0x1b || buf[i] == 0x07 || buf[i] == 0x9c {
+				unsafe = true
+				break
+			}
+		}
+		if !unsafe {
+			b.Write(buf[:n])
+		}
+	}
+	return strings.TrimSpace(strings.Join(strings.Fields(b.String()), " "))
+}
+
+func (s *TabTitleSync) oscSafeTitle(title string) string {
+	if !containsOSCUnsafeByte(title) {
+		return title
+	}
+	if s.fallbackTitle != "" && !containsOSCUnsafeByte(s.fallbackTitle) {
+		return s.fallbackTitle
+	}
+	if stripped := stripOSCUnsafeRunes(title); stripped != "" {
+		return stripped
+	}
+	return "agy"
+}
+
 func (s *TabTitleSync) formatted() string {
 	title := s.currentTitle
 	if title == "" {
 		title = s.fallbackTitle
 	}
+	title = s.oscSafeTitle(title)
 	suffix := ""
 	if s.contextPct >= tabHighContextMinPct && s.state != TabSwitching {
 		suffix = fmt.Sprintf(" [%d%%]", s.contextPct)
@@ -255,26 +331,33 @@ func (s *TabTitleSync) formatted() string {
 		}
 		title = ui.Truncate(title, maxTitle)
 	}
+	var out string
 	switch s.state {
 	case TabRunning:
-		return tabSpinnerFrames[s.frame%len(tabSpinnerFrames)] + " " + title + suffix
+		out = tabSpinnerFrames[s.frame%len(tabSpinnerFrames)] + " " + title + suffix
 	case TabWaiting:
-		return tabWaitingPrefix + " " + title + suffix
+		out = tabWaitingPrefix + " " + title + suffix
 	case TabSwitching:
-		return tabSwitchingPrefix + " " + title
+		out = tabSwitchingPrefix + " " + title
 	default:
-		return tabIdlePrefix + " " + title + suffix
+		out = tabIdlePrefix + " " + title + suffix
 	}
+	if containsOSCUnsafeByte(out) {
+		out = stripOSCUnsafeRunes(out)
+	}
+	return out
 }
 
 func (s *TabTitleSync) emitIfChanged() {
+	if s.writesPaused {
+		return
+	}
 	txt := s.formatted()
-	if txt == s.lastEmitted {
+	if txt == "" || txt == s.lastEmitted {
 		return
 	}
 	s.ensurePushed()
 	s.lastEmitted = txt
-	// Single atomic write (<120 bytes) so kernel TTY lock serializes cleanly against child output.
 	_, _ = s.w.Write([]byte("\x1b]0;" + txt + "\x07"))
 }
 
@@ -282,6 +365,7 @@ func (s *TabTitleSync) Restore() {
 	if s == nil || !s.enabled || !s.pushed {
 		return
 	}
+	s.writesPaused = false
 	s.pushed = false
 	s.lastEmitted = ""
 	// Clear OSC 0 first as a fallback for terminals without xterm title-stack support
