@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the build version string, overridable via -ldflags "-X .../internal/vault.Version=...".
-var Version = "0.1.3"
+var Version = "0.1.4"
 
 const (
 	Author  = "Tiggy-Chan"

@@ -52,6 +52,9 @@
   - **Markdown Export & Files Changed (`agy-pro export [ID] [--files]`)**: Inspect modified files & generated artifacts or archive any session into a clean Markdown transcript.
   - **Storage Audit & Safe Clean (`agy-pro clean [--apply]`)**: Read-only disk breakdown (`conversations` / `brain` / `log`), heaviest sessions leaderboard, and safe pruning of logs >7d & orphan brain dirs.
   - **Dynamic Keep Awake + Smart Notifications + Live Tab Titles**: Prevents OS idle sleep *only* while `RUNNING` (`caffeinate` / Win32 `SetThreadExecutionState` / `systemd-inhibit`), sends desktop alerts on >=30s completion, 429 failover, or unattended approval/question gates (`⏸`), and syncs live tab titles with spinner, `⏸` waiting indicator, and `[82%]` high-context watermark badge.
+- **Antigravity Desktop App 2.0 Integration (`agy-pro app` + `agy-pro plugin install`)**:
+  - **Seamless 429 Hot-Swap for Desktop (`agy-pro app`)**: Launches Antigravity Desktop behind the exact same zero-trust-store ephemeral loopback proxy (`HTTPS_PROXY` + `SSL_CERT_FILE`, intercepting only Google AI endpoints so Electron/Chromium and the built-in browser pass through raw TCP untouched), with single-instance detection (`--restart`), OS desktop switch notifications, live manual hot-swap (`agy-pro app switch <acct>`), and optional `--install-shortcut`.
+  - **Native MCP App Workbench (`agy-pro plugin install` / `agy-pro mcp`)**: Pure-Go, zero-Python Antigravity Plugin + embedded single-file `ui://` MCP App mounted directly in Antigravity Desktop's left sidebar (`global`) and chat side panel (`aux_pane`) — unifying Account Pool & Desktop Hot-Swap, Google Colab GPU Workbench, Desktop + CLI combined Token Usage, and an optional `colab-guard` burn-rate Sidecar.
 - **Privacy Mask Mode for Demos & Screenshots**: Pass `--mask`, set `AGY_PRO_MASK=1`, or press `m` live inside `agy-pro ui` to obscure account emails (`al***@gmail.com`) across every CLI table, TUI view, and launch banner.
 - **Zero-Dotfile Default Auto-Compact (90%) & CJK OSC-8 Guard**:
   - Defaults `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%` strictly on child `agy` processes (zero `~/.bashrc`/`~/.zshrc` or Windows `HKCU\Environment` edits unless you explicitly pass `--sync-shell`).
@@ -129,7 +132,7 @@ agy-pro              # Launch native agy with default seamless 429 hot-swap
 
 ---
 
-## Core Commands (15)
+## Core Commands (17)
 
 ```bash
 agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
@@ -138,6 +141,8 @@ agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g
 agy-pro ui [--mask]                            # 4-tab TUI dashboard (Pool / Open Sessions / Token Usage / Colab; m masks emails)
 agy-pro status [-r] [--active] [--colab]       # <5ms dual-pool board (-r live refresh, --colab GPU summary, --reset, --mask, --json)
 agy-pro colab [status|new|run|exec|ssh|stop]   # Pure-Go Colab GPU monitor, auto-fallback (--gpu G4,A100,L4), SSH & stop guard
+agy-pro app [--restart|status|switch <acct>]   # Launch Antigravity Desktop App with seamless 429 hot-swap & live switching
+agy-pro plugin <install|status|uninstall>      # Install native Antigravity Desktop/CLI Plugin + embedded MCP App workbench
 agy-pro usage [--today|--7d|--all] [-w|--json] # Local token usage, 7d/14d sparkline & per-workspace breakdown
 agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
 agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies

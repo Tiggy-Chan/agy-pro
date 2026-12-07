@@ -111,6 +111,22 @@ func (n *Notifier) NotifyFailover(oldEmail, newEmail, title string) {
 	n.send(i18n.T("notify.failover_title"), body)
 }
 
+// NotifyInfo dispatches a general non-blocking desktop notification (used by Desktop launcher & Colab watchdog).
+func (n *Notifier) NotifyInfo(title, body string) {
+	if n == nil || !n.enabled {
+		return
+	}
+	n.send(title, body)
+}
+
+// NotifyInfoSync dispatches a desktop notification synchronously (up to 4s) for short-lived commands like `--once`.
+func (n *Notifier) NotifyInfoSync(title, body string) {
+	if n == nil || !n.enabled {
+		return
+	}
+	dispatchDesktopNotifySync(title, body)
+}
+
 func (n *Notifier) send(title, body string) {
 	if n == nil || !n.enabled || n.sendFn == nil {
 		return
@@ -132,55 +148,57 @@ func fmtNotifyDuration(d time.Duration) string {
 }
 
 func dispatchDesktopNotify(title, body string) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
+	go dispatchDesktopNotifySync(title, body)
+}
 
-		var cmd *exec.Cmd
-		switch runtime.GOOS {
-		case "darwin":
-			if _, err := exec.LookPath("osascript"); err != nil {
-				return
-			}
-			// Pass title & body via argv to avoid any AppleScript string injection.
-			script := `on run argv
-display notification (item 2 of argv) with title (item 1 of argv)
-end run`
-			cmd = exec.CommandContext(ctx, "osascript", "-e", script, title, body)
-		case "linux":
-			if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
-				return
-			}
-			bin, err := exec.LookPath("notify-send")
-			if err != nil {
-				return
-			}
-			cmd = exec.CommandContext(ctx, bin, "-a", "agy-pro", "-u", "normal", "--", title, body)
-		case "windows":
-			ps, err := exec.LookPath("powershell.exe")
-			if err != nil {
-				ps, err = exec.LookPath("pwsh.exe")
-				if err != nil {
-					return
-				}
-			}
-			// Pass title & body via env vars + XML escape to prevent command/XML injection.
-			script := `$t=[System.Security.SecurityElement]::Escape($env:AGY_PRO_TOAST_TITLE);` +
-				`$b=[System.Security.SecurityElement]::Escape($env:AGY_PRO_TOAST_BODY);` +
-				`[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;` +
-				`[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;` +
-				`$x=New-Object Windows.Data.Xml.Dom.XmlDocument;` +
-				`$x.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$b</text></binding></visual></toast>");` +
-				`[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows PowerShell').Show([Windows.UI.Notifications.ToastNotification]::new($x))`
-			cmd = exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-			cmd.Env = append(os.Environ(), "AGY_PRO_TOAST_TITLE="+title, "AGY_PRO_TOAST_BODY="+body)
-		default:
+func dispatchDesktopNotifySync(title, body string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("osascript"); err != nil {
 			return
 		}
-		cmd.Stdin = nil
-		cmd.Stdout = nil
-		cmd.Stderr = nil
-		vault.DetachCmd(cmd)
-		_ = cmd.Run()
-	}()
+		// Pass title & body via argv to avoid any AppleScript string injection.
+		script := `on run argv
+display notification (item 2 of argv) with title (item 1 of argv)
+end run`
+		cmd = exec.CommandContext(ctx, "osascript", "-e", script, title, body)
+	case "linux":
+		if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+			return
+		}
+		bin, err := exec.LookPath("notify-send")
+		if err != nil {
+			return
+		}
+		cmd = exec.CommandContext(ctx, bin, "-a", "agy-pro", "-u", "normal", "--", title, body)
+	case "windows":
+		ps, err := exec.LookPath("powershell.exe")
+		if err != nil {
+			ps, err = exec.LookPath("pwsh.exe")
+			if err != nil {
+				return
+			}
+		}
+		// Pass title & body via env vars + XML escape to prevent command/XML injection.
+		script := `$t=[System.Security.SecurityElement]::Escape($env:AGY_PRO_TOAST_TITLE);` +
+			`$b=[System.Security.SecurityElement]::Escape($env:AGY_PRO_TOAST_BODY);` +
+			`[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;` +
+			`[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;` +
+			`$x=New-Object Windows.Data.Xml.Dom.XmlDocument;` +
+			`$x.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$b</text></binding></visual></toast>");` +
+			`[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows PowerShell').Show([Windows.UI.Notifications.ToastNotification]::new($x))`
+		cmd = exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		cmd.Env = append(os.Environ(), "AGY_PRO_TOAST_TITLE="+title, "AGY_PRO_TOAST_BODY="+body)
+	default:
+		return
+	}
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	vault.DetachCmd(cmd)
+	_ = cmd.Run()
 }

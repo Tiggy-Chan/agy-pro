@@ -52,6 +52,9 @@
   - **改动文件透视与 Markdown 导出（`agy-pro export [ID] [--files]`）**：平替桌面端右侧 Files Changed / Artifacts 面板，一键归档纯净对话复盘稿。
   - **本地磁盘占用审计与安全瘦身（`agy-pro clean [--apply]`）**：默认只读体检 `conversations` / `brain` / `log` 占盘与最重会话排行，`--apply` 仅清理 7 天前旧日志与孤立目录。
   - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
+- **Antigravity 桌面端 2.0 双核接入（`agy-pro app` + `agy-pro plugin install`）**：
+  - **桌面端无感 429 热切启动器（`agy-pro app`）**：复刻零信任库改动临时 CA 环回代理启动 Antigravity 桌面端（仅拦截 Google AI 推理域名，Electron/内置浏览器原样 TCP 透传），内置 Electron 单实例防冲突检测（`--restart`）、切号桌面通知、运行中免重启切号（`agy-pro app switch <账号>`）与 `--install-shortcut` 独立快捷方式。
+  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成账号池与桌面热切控制、Colab GPU 工作台、桌面端+CLI 合并 Token 用量分析与后台 `colab-guard` 防忘关机 Sidecar。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
 - **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
   - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。
@@ -128,7 +131,7 @@ agy-pro              # 直接启动原生 agy，默认零中断静默热切（--
 
 ---
 
-## 核心命令（15 个）
+## 核心命令（17 个）
 
 ```bash
 agy-pro                                        # 秒开原生 agy（默认零中断静默热切，--resume 自动兜底）
@@ -137,6 +140,8 @@ agy-pro -- <agy原生参数...>                     # POSIX 显式透传全部�
 agy-pro ui [--mask]                            # 四视图交互面板（Tab/1-4 切视图，f 看改动文件，e 导 MD，x/X 停 Colab，m 打码）
 agy-pro status [-r] [--active] [--colab]       # <5ms 双池看板（-r 联网刷新、--colab 附带算力、--reset、--mask、--json）
 agy-pro colab [status|new|run|exec|ssh|stop]   # 纯 Go Colab 算力监控、多卡自动回退（--gpu G4,A100,L4）、SSH 与停机守卫
+agy-pro app [--restart|status|switch <账号>]   # 无感 429 热切启动 Antigravity 桌面端与运行中免重启切号
+agy-pro plugin <install|status|uninstall>      # 一键安装原生 Antigravity 桌面端/CLI 插件与内嵌 MCP App 工作台
 agy-pro usage [--today|--7d|--all] [-w|--json] # 本地 Token 用量、7/14 天趋势图与按项目目录汇总
 agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + Ctrl+F FTS5 全文 + Enter/Ctrl+N）
 agy-pro search <关键词> [--cwd] [--json]        # <5ms 全历史对话正文 FTS5 检索与高亮命中片段

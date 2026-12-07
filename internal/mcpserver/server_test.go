@@ -1,0 +1,111 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+)
+
+func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	v := vault.New(filepath.Join(tmp, "pool"))
+	for _, em := range []string{"alice@example.com", "bob@example.com"} {
+		tok := filepath.Join(tmp, em+".tok")
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": em,
+			"token":          map[string]any{"access_token": "a-" + em, "refresh_token": "r-" + em, "expiry": "2030-01-01T00:00:00Z"},
+		})
+		_ = os.WriteFile(tok, raw, 0o600)
+		if _, err := v.ImportTokenFile(tok); err != nil {
+			t.Fatalf("import %s: %v", em, err)
+		}
+	}
+
+	srv := New(v, "/usr/bin/true")
+	var reqs []string
+	addReq := func(id int, method string, params any) {
+		m := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+		if params != nil {
+			m["params"] = params
+		}
+		b, _ := json.Marshal(m)
+		reqs = append(reqs, string(b))
+	}
+	addReq(1, "initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	addReq(2, "resources/list", nil)
+	addReq(3, "resources/read", map[string]any{"uri": AppResourceURI})
+	addReq(4, "tools/list", nil)
+	addReq(5, "tools/call", map[string]any{"name": "open_dashboard", "arguments": map[string]any{}})
+	addReq(6, "tools/call", map[string]any{"name": "switch_account", "arguments": map[string]any{"account": "bob"}})
+	addReq(7, "tools/call", map[string]any{"name": "get_pool_status", "arguments": map[string]any{"mask": true}})
+	addReq(8, "tools/call", map[string]any{"name": "get_token_usage", "arguments": map[string]any{"range": "7d", "source": "all"}})
+
+	var out bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(strings.Join(reqs, "\n")+"\n"), &out); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+
+	byID := map[int]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("invalid JSON response %q: %v", line, err)
+		}
+		id := int(m["id"].(float64))
+		byID[id] = m
+	}
+
+	// 1. initialize advertises MCP Apps UI extension
+	initRaw, _ := json.Marshal(byID[1]["result"])
+	if !strings.Contains(string(initRaw), "io.modelcontextprotocol/ui") {
+		t.Fatalf("initialize missing MCP Apps extension: %s", string(initRaw))
+	}
+	// 3. resources/read returns embedded HTML with ui/initialize handshake
+	resRaw, _ := json.Marshal(byID[3]["result"])
+	if !strings.Contains(string(resRaw), "text/html;profile=mcp-app") || !strings.Contains(string(resRaw), "ui/initialize") {
+		t.Fatalf("resources/read missing MCP App HTML: %s", string(resRaw)[:300])
+	}
+	// 4. tools/list advertises com.google.antigravity/ui aux_pane + global entrypoints
+	toolsRaw, _ := json.Marshal(byID[4]["result"])
+	if !strings.Contains(string(toolsRaw), "com.google.antigravity/ui") || !strings.Contains(string(toolsRaw), "aux_pane") || !strings.Contains(string(toolsRaw), "global") {
+		t.Fatalf("tools/list missing Antigravity UI entrypoints: %s", string(toolsRaw))
+	}
+	// 5. open_dashboard returns pool + colab + usage structured content
+	dashRaw, _ := json.Marshal(byID[5]["result"])
+	if !strings.Contains(string(dashRaw), `"pool"`) || !strings.Contains(string(dashRaw), `"colab"`) || !strings.Contains(string(dashRaw), `"usage"`) {
+		t.Fatalf("open_dashboard missing structured sections: %s", string(dashRaw))
+	}
+	// 6. switch_account updates vault active to bob@example.com
+	if got := v.LoadState().Active; got != "bob@example.com" {
+		t.Fatalf("expected active account bob@example.com after switch_account, got %q", got)
+	}
+	// 7. get_pool_status with mask=true hides raw email and never leaks tokens
+	poolRaw, _ := json.Marshal(byID[7]["result"])
+	if strings.Contains(string(poolRaw), "bob@example.com") || strings.Contains(string(poolRaw), "a-bob") {
+		t.Fatalf("get_pool_status leaked unmasked email or token: %s", string(poolRaw))
+	}
+	// 8. get_token_usage succeeds cleanly
+	if byID[8]["error"] != nil {
+		t.Fatalf("get_token_usage returned error: %v", byID[8]["error"])
+	}
+
+	// 9. Explicit id:null must return JSON-RPC -32600; unknown tool must return -32602
+	var errOut bytes.Buffer
+	errReqs := `{"jsonrpc":"2.0","id":null,"method":"ping"}` + "\n" +
+		`{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"does_not_exist"}}` + "\n"
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(errReqs), &errOut); err != nil {
+		t.Fatalf("ServeStdio err check: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "-32600") || !strings.Contains(errOut.String(), "-32602") {
+		t.Fatalf("expected -32600 for id:null and -32602 for unknown tool, got: %s", errOut.String())
+	}
+}

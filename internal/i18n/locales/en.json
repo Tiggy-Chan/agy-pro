@@ -384,6 +384,8 @@
   "vault.login.no_token": "login did not produce antigravity-oauth-token",
 
   "help.cmd.colab": "Google Colab GPU pool, run, ssh & stop guard",
+  "help.cmd.app": "Launch Antigravity Desktop with seamless 429 hot-swap",
+  "help.cmd.plugin": "Install agy-pro MCP App workbench plugin into Desktop & CLI",
   "ui.tab.colab": "Colab",
   "ui.key.colab_stop_one": "stop acct VMs",
   "ui.key.colab_stop_all": "stop all VMs",
@@ -456,5 +458,26 @@
   "colab.stop.verified_one": "Stopped %s — verified burn rate %.2f CU/hr",
   "colab.stop.verified_acct": "%s: stopped %d VM(s) — verified burn rate %.2f CU/hr",
   "colab.stop.none_running": "No active Colab VMs running (0.00 CU/hr)",
-  "colab.billing.saved": "Saved Colab billing schedule for %s (day=%d, grant=%.0f CU/mo)"
+  "colab.billing.saved": "Saved Colab billing schedule for %s (day=%d, grant=%.0f CU/mo)",
+
+  "app.usage": "Usage: agy-pro app [--account <acct>] [--restart] [--reserve <0-50>] [--install-shortcut] [-- <app flags...>]\n       agy-pro app status [--mask] [--json]\n       agy-pro app switch <account>",
+  "app.not_found": "Antigravity Desktop App not found (set AGY_PRO_DESKTOP_BIN to its executable path)",
+  "app.already_running": "Antigravity Desktop App is already running (%d main process). Electron ignores new proxy env on secondary launches — close it first or run `agy-pro app --restart`.",
+  "app.restarting": "Gracefully stopping existing Antigravity Desktop instance ...",
+  "app.launching": "Launching Antigravity Desktop with seamless 429 hot-swap (active: %s · %s)",
+  "app.live_hint": "Keep this process alive for hot-swap; use `agy-pro app switch <acct>` or the Desktop agy-pro plugin to switch live.",
+  "app.switched_log": "Desktop hot-swap: %s → %s (%s)",
+  "app.switched_ok": "Live Desktop App switched in-place to %s",
+  "app.status_unmanaged": "Antigravity Desktop is not currently supervised by `agy-pro app`",
+  "app.status_managed": "Desktop Hot-Swap ACTIVE · serving %s (%d swaps · proxy %s)",
+  "app.shortcut_installed": "Installed Desktop launcher shortcut at %s",
+
+  "plugin.usage": "Usage: agy-pro plugin <install [--dir <path>] [--no-sidecar] | status [--json] | uninstall>",
+  "plugin.unknown_subcmd": "unknown plugin subcommand: %s",
+  "plugin.installed": "Installed agy-pro Antigravity Plugin + MCP App to %s (v%s)",
+  "plugin.validated": "Verified cleanly with official `agy plugin validate`",
+  "plugin.restart_hint": "Open Antigravity Desktop → Plugins (left sidebar) or Side Panel '+' → agy-pro (restart App if already open).",
+  "plugin.status_missing": "agy-pro plugin not installed at %s (run `agy-pro plugin install`)",
+  "plugin.status_installed": "agy-pro plugin v%s installed at %s",
+  "plugin.uninstalled": "Removed agy-pro plugin from %s"
 }

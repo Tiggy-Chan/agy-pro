@@ -2,6 +2,7 @@ package seamless
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -112,6 +113,49 @@ func (p *VaultTokenProvider) CurrentEmail() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.currentEmail
+}
+
+// SwitchTo manually hot-swaps the active serving account in-place without restarting
+// the child CLI or Desktop App process, warming the target token before activating.
+func (p *VaultTokenProvider) SwitchTo(targetEmail, reason string) (string, error) {
+	targetEmail = strings.ToLower(strings.TrimSpace(targetEmail))
+	p.mu.Lock()
+	p.accounts = p.vault.ListAccounts()
+	st := p.vault.LoadState()
+	p.order = p.vault.OrderedEmails(p.accounts, st)
+	acct := p.accounts[targetEmail]
+	if acct == nil {
+		p.mu.Unlock()
+		return "", errors.New("target account not found in vault: " + targetEmail)
+	}
+	p.mu.Unlock()
+
+	tok, err := p.ensureFreshToken(acct, false)
+	if err != nil || tok == "" {
+		if err == nil {
+			err = errors.New("no valid access token for " + targetEmail)
+		}
+		return "", err
+	}
+
+	p.mu.Lock()
+	oldEmail := p.currentEmail
+	p.currentEmail = targetEmail
+	orderCopy := append([]string(nil), p.order...)
+	cb := p.onSwitch
+	p.mu.Unlock()
+
+	_ = p.vault.UpdateState(func(s *vault.State) {
+		s.Active = targetEmail
+		s.Order = orderCopy
+		delete(s.Cooldowns, targetEmail)
+	})
+	_ = p.vault.ActivateToken(acct)
+	if cb != nil && oldEmail != targetEmail {
+		cb(oldEmail, targetEmail, reason)
+	}
+	p.prewarmNextStandbyAsync(targetEmail)
+	return targetEmail, nil
 }
 
 func (p *VaultTokenProvider) Current() (string, string, error) {

@@ -30,6 +30,7 @@ import (
 )
 
 var validSubcommands = []string{
+	"app",
 	"auth",
 	"clean",
 	"colab",
@@ -38,7 +39,9 @@ var validSubcommands = []string{
 	"export",
 	"help",
 	"history",
+	"mcp",
 	"next",
+	"plugin",
 	"resume",
 	"search",
 	"status",
@@ -113,6 +116,8 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro ui [--mask]", i18n.T("help.cmd.ui")))
 	b.WriteString(cmdLine("agy-pro status [-r|--reset]", i18n.T("help.cmd.status")))
 	b.WriteString(cmdLine("agy-pro colab [new|run|ssh|stop]", i18n.T("help.cmd.colab")))
+	b.WriteString(cmdLine("agy-pro app [status|switch]", i18n.T("help.cmd.app")))
+	b.WriteString(cmdLine("agy-pro plugin <install|status>", i18n.T("help.cmd.plugin")))
 	b.WriteString(cmdLine("agy-pro usage [--today|--7d|--all]", i18n.T("help.cmd.usage")))
 	b.WriteString(cmdLine("agy-pro resume [ID] [flags]", i18n.T("help.cmd.resume")))
 	b.WriteString(cmdLine("agy-pro search <query>", i18n.T("help.cmd.search")))
@@ -2183,6 +2188,12 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdStatus(v, rest)
 	case "colab":
 		return cmdColab(v, rest)
+	case "app":
+		return cmdApp(v, rest)
+	case "mcp":
+		return cmdMCP(v, rest)
+	case "plugin":
+		return cmdPlugin(rest)
 	case "usage":
 		return cmdUsage(rest)
 	case "resume":

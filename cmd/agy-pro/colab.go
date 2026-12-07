@@ -18,6 +18,7 @@ import (
 
 	"github.com/Tiggy-Chan/agy-pro/internal/colab"
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/runner"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
@@ -85,6 +86,8 @@ func cmdColab(v *vault.Vault, args []string) int {
 		return cmdColabBilling(v, rest)
 	case "rates", "pricing":
 		return cmdColabRates()
+	case "watch":
+		return cmdColabWatch(v, rest)
 	default:
 		if strings.HasPrefix(sub, "-") {
 			return cmdColabStatus(v, args)
@@ -1633,6 +1636,89 @@ func cmdColabRates() int {
 		ui.TerminalColumns(110), 6,
 	))
 	return 0
+}
+
+func cmdColabWatch(v *vault.Vault, args []string) int {
+	interval := 5 * time.Minute
+	once := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Println("Usage: agy-pro colab watch [--interval 5m] [--once]")
+			return 0
+		case a == "--once":
+			once = true
+		case a == "--interval" && i+1 < len(args):
+			d, err := time.ParseDuration(args[i+1])
+			if err != nil || d < 30*time.Second {
+				fmt.Fprintf(os.Stderr, "%s --interval must be >= 30s\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+				return 2
+			}
+			interval = d
+			i++
+		case strings.HasPrefix(a, "--interval="):
+			d, err := time.ParseDuration(strings.TrimPrefix(a, "--interval="))
+			if err != nil || d < 30*time.Second {
+				fmt.Fprintf(os.Stderr, "%s --interval must be >= 30s\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+				return 2
+			}
+			interval = d
+		}
+	}
+
+	st := v.LoadState()
+	notifier := runner.NewNotifier(!st.NotifyDisabled, 0)
+	ctx, stopSig := signal.NotifyContext(context.Background(), colab.CleanupSignals()...)
+	defer stopSig()
+
+	checkOnce := func() {
+		client, store, tokProv, _, order, _ := colabEnv(v)
+		if len(order) == 0 {
+			return
+		}
+		pCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		statuses := client.ProbeAll(pCtx, order, tokProv.Token, store, 6, nil)
+		cancel()
+		activeVMs := 0
+		totalBurn := 0.0
+		var burningAccts []string
+		for _, e := range order {
+			st := statuses[e]
+			if st == nil || st.CCU == nil {
+				continue
+			}
+			if st.ActiveCount() > 0 || st.BurnRate() > 0.001 {
+				activeVMs += st.ActiveCount()
+				totalBurn += st.BurnRate()
+				burningAccts = append(burningAccts, ui.DisplayEmail(e, true))
+			}
+		}
+		if activeVMs > 0 || totalBurn > 0.001 {
+			msg := fmt.Sprintf("%d active VM(s) burning %.2f CU/h (%s) — run `agy-pro colab stop --all`", activeVMs, totalBurn, strings.Join(burningAccts, ", "))
+			fmt.Fprintf(os.Stderr, "[colab-guard] %s\n", msg)
+			if once {
+				notifier.NotifyInfoSync("agy-pro · Colab Burn Alert", msg)
+			} else {
+				notifier.NotifyInfo("agy-pro · Colab Burn Alert", msg)
+			}
+		}
+	}
+
+	checkOnce()
+	if once {
+		return 0
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-ticker.C:
+			checkOnce()
+		}
+	}
 }
 
 func fmtBytes(n int64) string {

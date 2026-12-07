@@ -384,6 +384,8 @@
   "vault.login.no_token": "登录未生成 antigravity-oauth-token 文件",
 
   "help.cmd.colab": "Google Colab 显卡算力看板、脚本执行、SSH 与停机守卫",
+  "help.cmd.app": "以零中断 429 无感热切模式启动 Antigravity 桌面端",
+  "help.cmd.plugin": "安装 agy-pro 原生 MCP App 工作台插件至桌面端与 CLI",
   "ui.tab.colab": "Colab 算力",
   "ui.key.colab_stop_one": "停当前号VM",
   "ui.key.colab_stop_all": "急停全部VM",
@@ -456,5 +458,26 @@
   "colab.stop.verified_one": "已释放 %s — 核验消耗速率 %.2f CU/h",
   "colab.stop.verified_acct": "%s: 已释放 %d 台实例 — 核验消耗速率 %.2f CU/h",
   "colab.stop.none_running": "当前无活跃 Colab 实例（0.00 CU/h）",
-  "colab.billing.saved": "已保存 %s 的 Colab 账单配置（发放日=%d，月额=%.0f CU）"
+  "colab.billing.saved": "已保存 %s 的 Colab 账单配置（发放日=%d，月额=%.0f CU）",
+
+  "app.usage": "用法: agy-pro app [--account <账号>] [--restart] [--reserve <0-50>] [--install-shortcut] [-- <桌面端参数...>]\n      agy-pro app status [--mask] [--json]\n      agy-pro app switch <账号>",
+  "app.not_found": "未找到 Antigravity 桌面端程序（可通过环境变量 AGY_PRO_DESKTOP_BIN 指定路径）",
+  "app.already_running": "检测到 Antigravity 桌面端已在运行（%d 个主进程）。Electron 单实例会忽略新环境变量，请先退出桌面端或执行 `agy-pro app --restart` 接管。",
+  "app.restarting": "正在优雅关闭现有 Antigravity 桌面端进程 ...",
+  "app.launching": "正在以无感 429 热切模式启动 Antigravity 桌面端（当前主号: %s · %s）",
+  "app.live_hint": "运行期间可用 `agy-pro app switch <账号>` 或桌面端 agy-pro 插件面板实时热切，无需重启桌面端。",
+  "app.switched_log": "桌面端已无感热切: %s → %s（%s）",
+  "app.switched_ok": "已将运行中的桌面端原地热切至 %s",
+  "app.status_unmanaged": "当前没有由 `agy-pro app` 托管运行的桌面端实例",
+  "app.status_managed": "桌面端无感热切运行中 · 当前主号 %s（已切号 %d 次 · 代理 %s）",
+  "app.shortcut_installed": "已创建独立桌面启动快捷方式: %s",
+
+  "plugin.usage": "用法: agy-pro plugin <install [--dir <目录>] [--no-sidecar] | status [--json] | uninstall>",
+  "plugin.unknown_subcmd": "未知的 plugin 子命令: %s",
+  "plugin.installed": "已安装 agy-pro Antigravity 插件与 MCP App 工作台至 %s（v%s）",
+  "plugin.validated": "已通过官方 `agy plugin validate` 规范校验",
+  "plugin.restart_hint": "请在 Antigravity 桌面端左侧「插件」或右侧辅助栏「+」打开 agy-pro（如已打开桌面端请重启生效）。",
+  "plugin.status_missing": "尚未在 %s 安装 agy-pro 插件（运行 `agy-pro plugin install` 一键安装）",
+  "plugin.status_installed": "已安装 agy-pro 插件 v%s（目录: %s）",
+  "plugin.uninstalled": "已卸载 agy-pro 插件: %s"
 }

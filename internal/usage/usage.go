@@ -199,6 +199,118 @@ type Scanner struct {
 	cache     map[string]fileCacheEntry
 }
 
+// DesktopDir returns the Antigravity Desktop App data directory (~/.gemini/antigravity).
+func DesktopDir() string {
+	return filepath.Join(vault.HomeDir(), ".gemini", "antigravity")
+}
+
+// DesktopConversationsDir returns Antigravity Desktop App's conversations directory.
+func DesktopConversationsDir() string {
+	return filepath.Join(DesktopDir(), "conversations")
+}
+
+// DesktopSummaryDBPath returns Antigravity Desktop App's conversation_summaries.db path.
+func DesktopSummaryDBPath() string {
+	return filepath.Join(DesktopDir(), "conversation_summaries.db")
+}
+
+// MergeReports combines multiple Reports (e.g. Desktop App + CLI) into one unified Report.
+func MergeReports(rk RangeKind, reports ...Report) Report {
+	out := Report{Range: rk}
+	modelMap := map[string]BucketStats{}
+	wsMap := map[string]*WorkspaceRow{}
+	dayMap := map[string]*DayBucket{}
+	sessMap := map[string]*SessionRow{}
+	var allSess []SessionRow
+
+	addStats := func(dst *BucketStats, src BucketStats) {
+		dst.Calls += src.Calls
+		dst.Input += src.Input
+		dst.CacheRead += src.CacheRead
+		dst.CacheWrite += src.CacheWrite
+		dst.Output += src.Output
+		dst.Thinking += src.Thinking
+	}
+
+	for _, r := range reports {
+		addStats(&out.Total, r.Total)
+		out.ScannedDBs += r.ScannedDBs
+		out.ElapsedMs += r.ElapsedMs
+		for _, mr := range r.ByModel {
+			cur := modelMap[mr.Model]
+			addStats(&cur, mr.Stats)
+			modelMap[mr.Model] = cur
+		}
+		for _, sr := range r.BySession {
+			if existing := sessMap[sr.ConvID]; existing != nil {
+				addStats(&existing.Stats, sr.Stats)
+				if sr.LastAt.After(existing.LastAt) {
+					existing.LastAt = sr.LastAt
+				}
+				continue
+			}
+			cp := sr
+			sessMap[sr.ConvID] = &cp
+		}
+		for _, wr := range r.ByWorkspace {
+			cur := wsMap[wr.Workspace]
+			if cur == nil {
+				cur = &WorkspaceRow{Workspace: wr.Workspace}
+				wsMap[wr.Workspace] = cur
+			}
+			cur.Sessions += wr.Sessions
+			addStats(&cur.Stats, wr.Stats)
+		}
+		for _, d := range r.Daily {
+			cur := dayMap[d.Date]
+			if cur == nil {
+				cur = &DayBucket{Date: d.Date}
+				dayMap[d.Date] = cur
+			}
+			cur.Tokens += d.Tokens
+			cur.Calls += d.Calls
+		}
+	}
+
+	for _, sr := range sessMap {
+		allSess = append(allSess, *sr)
+	}
+	out.ActiveConvs = len(allSess)
+	for m, st := range modelMap {
+		out.ByModel = append(out.ByModel, ModelRow{Model: m, Stats: st})
+	}
+	sort.Slice(out.ByModel, func(i, j int) bool {
+		return out.ByModel[i].Stats.TotalTokens() > out.ByModel[j].Stats.TotalTokens()
+	})
+	sort.Slice(allSess, func(i, j int) bool {
+		return allSess[i].Stats.TotalTokens() > allSess[j].Stats.TotalTokens()
+	})
+	out.BySession = allSess
+
+	for _, wr := range wsMap {
+		out.ByWorkspace = append(out.ByWorkspace, *wr)
+	}
+	sort.Slice(out.ByWorkspace, func(i, j int) bool {
+		return out.ByWorkspace[i].Stats.TotalTokens() > out.ByWorkspace[j].Stats.TotalTokens()
+	})
+
+	// Preserve chronological daily bucket order from the first non-empty report's calendar axis
+	var dayKeys []string
+	seenDay := map[string]bool{}
+	for _, r := range reports {
+		for _, d := range r.Daily {
+			if !seenDay[d.Date] {
+				seenDay[d.Date] = true
+				dayKeys = append(dayKeys, d.Date)
+			}
+		}
+	}
+	for _, dk := range dayKeys {
+		out.Daily = append(out.Daily, *dayMap[dk])
+	}
+	return out
+}
+
 func NewScanner(convDir, summaryDB string) *Scanner {
 	if convDir == "" {
 		convDir = vault.ConversationsDir()
