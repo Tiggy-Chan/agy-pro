@@ -3,6 +3,7 @@ package seamless
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -19,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/quota"
+	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
@@ -514,13 +517,29 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		maxAttempts = 1
 	}
 
+	poolProv, hasPoolProv := p.provider.(PoolTokenProvider)
+	reqPool := router.PoolAny
+	if model := extractModelFromRequest(r, bodyBytes); model != "" {
+		reqPool = router.ClassifyModelPool(model)
+	}
+
 	refreshedEmails := map[string]bool{}
 	var lastResp *http.Response
 	var lastReader *bufio.Reader
 	var lastErr error
+	var overrideEmail, overrideToken string
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		email, token, err := p.provider.Current()
+		var email, token string
+		var err error
+		if overrideEmail != "" && overrideToken != "" {
+			email, token = overrideEmail, overrideToken
+			overrideEmail, overrideToken = "", ""
+		} else if hasPoolProv && reqPool != router.PoolAny {
+			email, token, err = poolProv.CurrentForPool(reqPool)
+		} else {
+			email, token, err = p.provider.Current()
+		}
 		if err != nil || token == "" {
 			if lastResp != nil {
 				break
@@ -607,10 +626,18 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		if isQuotaExhausted(resp.StatusCode, grpcStatus, grpcMsg, bodyEmpty) {
 			if attempt+1 < maxAttempts {
 				reason := fmt.Sprintf("http=%d grpc=%s", resp.StatusCode, grpcStatus)
-				if nextEmail, _, switched := p.provider.Failover(email, reason); switched {
+				var nextEmail, nextTok string
+				var switched bool
+				if hasPoolProv && reqPool != router.PoolAny {
+					nextEmail, nextTok, switched = poolProv.FailoverForPool(email, reqPool, reason)
+				} else {
+					nextEmail, nextTok, switched = p.provider.Failover(email, reason)
+				}
+				if switched {
 					p.closeAccountTransport(email)
-					p.logf("SEAMLESS SWITCH %s -> %s on %s (%s)", email, nextEmail, r.URL.Path, reason)
+					p.logf("SEAMLESS SWITCH %s -> %s on %s (pool=%s %s)", email, nextEmail, r.URL.Path, reqPool, reason)
 					_ = resp.Body.Close()
+					overrideEmail, overrideToken = nextEmail, nextTok
 					continue
 				}
 			}
@@ -622,9 +649,23 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		// Cache cloudaicompanionProject passively from loadCodeAssist 200 responses
 		if resp.StatusCode == http.StatusOK && strings.Contains(r.URL.Path, "loadCodeAssist") && !bodyEmpty {
 			if peeked, _ := br.Peek(4096); len(peeked) > 0 {
-				if proj := extractProjectFromJSON(peeked); proj != "" {
+				if proj := extractProjectFromJSON(decodeMaybeGzip(peeked, resp.Header.Get("Content-Encoding"))); proj != "" {
 					p.setAccountProject(email, proj)
 				}
+			}
+		}
+
+		// Passively sync live Gemini & Claude/GPT quotas from official retrieveUserQuotaSummary 200 responses
+		// (zero extra API calls sent to Google).
+		if hasPoolProv && resp.StatusCode == http.StatusOK && strings.Contains(r.URL.Path, "retrieveUserQuotaSummary") && !bodyEmpty {
+			if rawBody, rErr := io.ReadAll(io.LimitReader(br, 256<<10)); rErr == nil {
+				if plain := decodeMaybeGzip(rawBody, resp.Header.Get("Content-Encoding")); len(plain) > 0 {
+					if q := quota.ParseQuotaSummaryJSON(plain, float64(time.Now().UnixNano())/1e9); q != nil && q.Error == "" {
+						poolProv.ObserveQuota(email, q)
+					}
+				}
+				// Re-wrap buffered bytes so the client receives the exact unmodified response
+				br = bufio.NewReader(io.MultiReader(bytes.NewReader(rawBody), resp.Body))
 			}
 		}
 
@@ -862,6 +903,59 @@ func (p *Proxy) resolveAccountProject(ctx context.Context, host, email, token st
 		return proj
 	}
 	return ""
+}
+
+func extractModelFromRequest(r *http.Request, bodyBytes []byte) string {
+	// 1. Check URL path patterns like /v1beta/models/gemini-2.5-pro:streamGenerateContent
+	if r != nil && r.URL != nil {
+		if idx := strings.Index(r.URL.Path, "/models/"); idx >= 0 {
+			rest := r.URL.Path[idx+len("/models/"):]
+			if colon := strings.IndexByte(rest, ':'); colon > 0 {
+				return strings.TrimSpace(rest[:colon])
+			}
+			if slash := strings.IndexByte(rest, '/'); slash > 0 {
+				return strings.TrimSpace(rest[:slash])
+			}
+			if rest != "" {
+				return strings.TrimSpace(rest)
+			}
+		}
+	}
+	// 2. Check JSON body ("model" at top level or nested inside "request.model")
+	if len(bodyBytes) == 0 || (r != nil && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")) {
+		return ""
+	}
+	var m struct {
+		Model   string `json:"model"`
+		Request *struct {
+			Model string `json:"model"`
+		} `json:"request"`
+	}
+	if json.Unmarshal(bodyBytes, &m) == nil {
+		if strings.TrimSpace(m.Model) != "" {
+			return strings.TrimSpace(m.Model)
+		}
+		if m.Request != nil && strings.TrimSpace(m.Request.Model) != "" {
+			return strings.TrimSpace(m.Request.Model)
+		}
+	}
+	return ""
+}
+
+func decodeMaybeGzip(raw []byte, contentEncoding string) []byte {
+	if !strings.Contains(strings.ToLower(contentEncoding), "gzip") {
+		return raw
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return raw
+	}
+	defer gr.Close()
+	out, err := io.ReadAll(io.LimitReader(gr, 512<<10))
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func extractProjectFromJSON(raw []byte) string {

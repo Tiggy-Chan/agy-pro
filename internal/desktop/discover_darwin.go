@@ -105,6 +105,29 @@ func StopDesktopProcesses(pids []int, timeout time.Duration) error {
 	return fmt.Errorf("Antigravity Desktop did not exit within %s", timeout)
 }
 
+func findDarwinAntigravityIcon() string {
+	roots := []string{
+		"/Applications/Antigravity.app/Contents/Resources",
+		filepath.Join(vault.HomeDir(), "Applications", "Antigravity.app", "Contents", "Resources"),
+	}
+	for _, dir := range roots {
+		for _, name := range []string{"AppIcon.icns", "Antigravity.icns", "icon.icns", "electron.icns"} {
+			p := filepath.Join(dir, name)
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				return p
+			}
+		}
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".icns") {
+					return filepath.Join(dir, e.Name())
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func InstallShortcut(agyProBin string) (string, error) {
 	if strings.ContainsAny(agyProBin, "\r\n\x00") {
 		return "", fmt.Errorf("invalid control character in executable path")
@@ -113,10 +136,11 @@ func InstallShortcut(agyProBin string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(dir, "Antigravity (agy-pro).command")
-	content := fmt.Sprintf("#!/bin/sh\nexec '%s' app \"$@\"\n", strings.ReplaceAll(agyProBin, "'", `'\''`))
-	if err := os.WriteFile(dst, []byte(content), 0o755); err != nil {
+	dst := filepath.Join(dir, "Antigravity (agy-pro).app")
+	if err := BuildDarwinAppBundle(dst, agyProBin, findDarwinAntigravityIcon()); err != nil {
 		return "", err
 	}
+	// Clean up legacy .command wrapper if upgrading from an older agy-pro release
+	_ = os.Remove(filepath.Join(dir, "Antigravity (agy-pro).command"))
 	return dst, nil
 }

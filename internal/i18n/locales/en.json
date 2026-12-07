@@ -11,6 +11,7 @@
   "help.cmd.search": "Instant FTS5 full-text search across all conversation bodies (--cwd / --json)",
   "help.cmd.history": "Fuzzy search global cross-project prompt history (copy to clipboard or resume)",
   "help.cmd.export": "Export any session to clean Markdown, or --files to list modified files & artifacts",
+  "help.cmd.handoff": "Safely clone an idle conversation between CLI and Desktop (--to desktop|cli)",
   "help.cmd.next": "Switch to next available account; with flags, launch agy immediately",
   "help.cmd.use": "Select active account; with flags, launch agy immediately",
   "help.cmd.auth": "Manage credentials: login, import token file/dir, or remove account",
@@ -50,7 +51,7 @@
   "status.probing_progress": "Probing quotas [%d/%d] %s (%s)",
   "status.hint.ui": "dashboard",
   "status.hint.refresh": "live refresh",
-  "usage.cli.usage": "Usage: agy-pro usage [--today | --7d | --all] [--json]",
+  "usage.cli.usage": "Usage: agy-pro usage [--today | --7d | --all] [--all-surfaces | --desktop | --cli] [-w] [--json]",
   "usage.cli.empty": "No local LLM calls found for %s (try --7d or --all).",
   "usage.cli.hint_range": "switch range",
 
@@ -176,7 +177,7 @@
   "picker.key.fts": "full-text",
   "picker.key.esc": "clear/quit",
 
-  "search.usage": "Usage: agy-pro search <query...> [--cwd] [--limit N] [--json]",
+  "search.usage": "Usage: agy-pro search <query...> [--cwd] [--all-surfaces | --desktop | --cli] [--limit N] [--json]",
   "search.empty": "No conversation history matched %q.",
   "search.header": "Full-text search %q · %d hits (%dms)",
   "search.footer_hint": "Run %s to resume a match, or press Ctrl+F inside %s for interactive FTS5 search",
@@ -283,7 +284,7 @@
   "doctor.disk": "Disk usage  ",
   "doctor.pool_empty": "pool is empty (run `agy-pro auth login`)",
 
-  "clean.usage": "Usage: agy-pro clean [--apply] [--json]  (read-only dry-run audit by default)",
+  "clean.usage": "Usage: agy-pro clean [--desktop | --cli | --all-surfaces] [--apply] [--json]  (read-only dry-run audit by default)",
   "clean.title": "Local Storage Audit",
   "clean.total": "Total %s",
   "clean.top_sessions": "Heaviest Sessions",
@@ -293,7 +294,7 @@
   "clean.nothing": "Nothing safe to clean.",
   "clean.done": "Safely removed %d items and freed %s.",
 
-  "export.usage": "Usage: agy-pro export [id-or-prefix] [-o file.md|-] [--tools] [--files] [--json]",
+  "export.usage": "Usage: agy-pro export [id-or-prefix] [--all-surfaces | --desktop | --cli] [-o file.md|-] [--tools] [--files] [--json]",
   "export.no_session": "No local conversation found to export.",
   "export.ambiguous_id": "Prefix %q matched %d sessions; provide more characters.",
   "export.ok": "Exported clean Markdown to %s (%s)",
@@ -443,7 +444,7 @@
   "colab.sessions.empty": "No active Colab sessions across pool.",
   "colab.exec.usage": "Usage: agy-pro colab exec [-s <session>] [--account <acct>] [-f script.py | -c code] [--timeout 30m] [--auto-stop]",
   "colab.exec.empty_code": "no code provided (use -c <code>, -f <file.py>, or pipe via stdin)",
-  "colab.run.usage": "Usage: agy-pro colab run [--account <acct>] [--gpu G4,A100,L4] [--tpu V6E1,V5E1] [--high-mem] [--keep] [--download remote:local] <script.py> [args...]",
+  "colab.run.usage": "Usage: agy-pro colab run [--account <acct>] [--gpu G4,A100,L4] [--tpu V6E1,V5E1] [--high-mem] [--keep] [--out out.ipynb] [--in-place] [--download remote:local] <script.py|notebook.ipynb> [args...]",
   "colab.run.started": "Running %s (%s): %s",
   "colab.run.cleaned": "Stopped %s (balance: %.2f CU, burn: %.2f CU/hr)",
   "colab.run.kept": "Kept runtime %s alive (--keep). Stop later with `agy-pro colab stop -s %s`",

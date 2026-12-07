@@ -19,6 +19,15 @@ type TokenProvider interface {
 	MaxAttempts() int
 }
 
+// PoolTokenProvider optionally extends TokenProvider with model-bucket-aware selection
+// (Gemini vs Claude/GPT), pool-scoped 429 cooldowns, and zero-request passive quota sync.
+type PoolTokenProvider interface {
+	TokenProvider
+	CurrentForPool(pool router.Pool) (email string, accessToken string, err error)
+	FailoverForPool(failedEmail string, pool router.Pool, reason string) (nextEmail string, nextToken string, ok bool)
+	ObserveQuota(email string, q *vault.Quota)
+}
+
 var probeAccountCLIFn = quota.ProbeAccountCLI
 
 // VaultTokenProvider manages live multi-account OAuth tokens backed by *vault.Vault.
@@ -175,6 +184,106 @@ func (p *VaultTokenProvider) Current() (string, string, error) {
 		return email, "", err
 	}
 	return email, tok, nil
+}
+
+// CurrentForPool picks an account with usable quota/no cooldown for the requested model pool
+// (e.g. proactively routing Claude requests to an account with 3p quota when the active account
+// only has Gemini quota left, without disturbing Gemini on the active account).
+func (p *VaultTokenProvider) CurrentForPool(pool router.Pool) (string, string, error) {
+	if !p.autoSwitch || pool == router.PoolAny {
+		return p.Current()
+	}
+	now := float64(time.Now().UnixNano()) / 1e9
+	p.mu.Lock()
+	curEmail := p.currentEmail
+	p.accounts = p.vault.ListAccounts()
+	st := p.vault.LoadState()
+	p.order = p.vault.OrderedEmails(p.accounts, st)
+	quotas := quota.Effective(st, now)
+	chosen, _ := router.PickForPool(p.order, curEmail, pool, st, quotas, false, p.reservePct, now)
+	if chosen == "" {
+		chosen = curEmail
+	}
+	acct := p.accounts[chosen]
+	p.mu.Unlock()
+	if acct == nil {
+		return p.Current()
+	}
+	tok, err := p.ensureFreshToken(acct, false)
+	if err != nil {
+		return chosen, "", err
+	}
+	return chosen, tok, nil
+}
+
+// FailoverForPool marks only the exhausted model bucket in cooldown (preserving the other
+// model pool on failedEmail) and picks the next available account for that bucket.
+func (p *VaultTokenProvider) FailoverForPool(failedEmail string, pool router.Pool, reason string) (string, string, bool) {
+	if !p.autoSwitch {
+		return "", "", false
+	}
+	if pool == router.PoolAny {
+		return p.Failover(failedEmail, reason)
+	}
+
+	p.mu.Lock()
+	now := float64(time.Now().UnixNano()) / 1e9
+	_ = p.vault.UpdateState(func(s *vault.State) {
+		router.MarkPoolCooldown(s, failedEmail, pool, 1800, "seamless 429 ("+string(pool)+": "+reason+")", now)
+	})
+
+	p.accounts = p.vault.ListAccounts()
+	st := p.vault.LoadState()
+	p.order = p.vault.OrderedEmails(p.accounts, st)
+	quotas := quota.Effective(st, now)
+
+	nextEmail, _ := router.PickForPool(p.order, failedEmail, pool, st, quotas, true, p.reservePct, now)
+	if nextEmail == "" || nextEmail == failedEmail {
+		p.mu.Unlock()
+		return "", "", false
+	}
+	nextAcct := p.accounts[nextEmail]
+	if nextAcct == nil {
+		p.mu.Unlock()
+		return "", "", false
+	}
+
+	// Only advance the global session active account when the primary Gemini bucket failed on currentEmail;
+	// a Claude-only failover keeps Gemini pinned on the current account while routing Claude to nextEmail.
+	if failedEmail == p.currentEmail && pool == router.PoolGemini {
+		p.currentEmail = nextEmail
+		orderCopy := append([]string(nil), p.order...)
+		_ = p.vault.UpdateState(func(s *vault.State) {
+			s.Active = nextEmail
+			s.Order = orderCopy
+		})
+		_ = p.vault.ActivateToken(nextAcct)
+	}
+	cb := p.onSwitch
+	p.mu.Unlock()
+
+	tok, err := p.ensureFreshToken(nextAcct, false)
+	if err != nil || tok == "" {
+		return "", "", false
+	}
+	if cb != nil {
+		cb(failedEmail, nextEmail, string(pool)+": "+reason)
+	}
+	p.prewarmNextStandbyAsync(nextEmail)
+	return nextEmail, tok, true
+}
+
+// ObserveQuota persists a passively sniffed quota snapshot from official `agy` / Desktop
+// retrieveUserQuotaSummary 200 responses with zero extra outbound API requests.
+func (p *VaultTokenProvider) ObserveQuota(email string, q *vault.Quota) {
+	if email == "" || q == nil || q.Error != "" {
+		return
+	}
+	_ = p.vault.UpdateState(func(s *vault.State) {
+		merged := quota.MergeQuotaSnapshots(s.Quotas[email], q)
+		s.Quotas[email] = merged
+		router.ReconcileCooldownWithQuota(s, email, merged)
+	})
 }
 
 func (p *VaultTokenProvider) Refresh(email string) (string, bool) {

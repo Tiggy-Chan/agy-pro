@@ -37,6 +37,7 @@ var validSubcommands = []string{
 	"config",
 	"doctor",
 	"export",
+	"handoff",
 	"help",
 	"history",
 	"mcp",
@@ -123,6 +124,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro search <query>", i18n.T("help.cmd.search")))
 	b.WriteString(cmdLine("agy-pro history [query]", i18n.T("help.cmd.history")))
 	b.WriteString(cmdLine("agy-pro export [ID] [--files]", i18n.T("help.cmd.export")))
+	b.WriteString(cmdLine("agy-pro handoff <ID> --to ...", i18n.T("help.cmd.handoff")))
 	b.WriteString(cmdLine("agy-pro next [flags...]", i18n.T("help.cmd.next")))
 	b.WriteString(cmdLine("agy-pro use <acct> [flags]", i18n.T("help.cmd.use")))
 	b.WriteString(cmdLine("agy-pro auth <login|import|rm>", i18n.T("help.cmd.auth")))
@@ -667,6 +669,7 @@ func cmdUsage(args []string) int {
 	explicitRange := false
 	asJSON := false
 	byWorkspace := false
+	surfaceMode := sessions.SurfaceAll
 	for _, a := range args {
 		switch a {
 		case "--today", "-1":
@@ -680,6 +683,12 @@ func cmdUsage(args []string) int {
 			explicitRange = true
 		case "--by-workspace", "--workspace", "-w":
 			byWorkspace = true
+		case "--desktop", "--app":
+			surfaceMode = sessions.SurfaceDesktop
+		case "--cli":
+			surfaceMode = sessions.SurfaceCLI
+		case "--all-surfaces":
+			surfaceMode = sessions.SurfaceAll
 		case "--json":
 			asJSON = true
 		case "-h", "--help":
@@ -691,12 +700,26 @@ func cmdUsage(args []string) int {
 		}
 	}
 
-	sc := usage.NewScanner("", "")
+	scanRange := func(r usage.RangeKind, now time.Time) usage.Report {
+		switch surfaceMode {
+		case sessions.SurfaceDesktop:
+			return usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).Scan(r, now)
+		case sessions.SurfaceCLI:
+			return usage.NewScanner("", "").Scan(r, now)
+		default:
+			cliRep := usage.NewScanner("", "").Scan(r, now)
+			if _, err := os.Stat(usage.DesktopConversationsDir()); err == nil {
+				deskRep := usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).Scan(r, now)
+				return usage.MergeReports(r, cliRep, deskRep)
+			}
+			return cliRep
+		}
+	}
 	now := time.Now()
-	rep := sc.Scan(rk, now)
+	rep := scanRange(rk, now)
 	if !explicitRange && rk == usage.RangeToday && rep.Total.Calls == 0 {
 		rk = usage.Range7Days
-		rep = sc.Scan(rk, now)
+		rep = scanRange(rk, now)
 	}
 
 	if asJSON {
@@ -2204,6 +2227,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdHistory(v, rest)
 	case "export":
 		return cmdExport(rest)
+	case "handoff":
+		return cmdHandoff(rest)
 	case "next":
 		if len(rest) == 1 && (rest[0] == "-h" || rest[0] == "--help") {
 			fmt.Println(i18n.T("next.usage"))

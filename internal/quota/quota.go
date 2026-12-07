@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -285,6 +286,116 @@ func ParseFetchQuotaStatusProto(msg []byte, now float64) *vault.Quota {
 		q.Error = i18n.T("quota.err.no_lines")
 	}
 	return q
+}
+
+// ParseQuotaSummaryJSON decodes a Cloud Code Assist v1internal:retrieveUserQuotaSummary
+// JSON response passively observed from official `agy` / Desktop traffic into a Quota snapshot.
+func ParseQuotaSummaryJSON(raw []byte, now float64) *vault.Quota {
+	q := &vault.Quota{At: now}
+	type jsonBucket struct {
+		BucketID          string   `json:"bucketId"`
+		ID                string   `json:"id"`
+		DisplayName       string   `json:"displayName"`
+		Window            string   `json:"window"`
+		RemainingFraction *float64 `json:"remainingFraction"`
+		RemainingPercent  *float64 `json:"remainingPercent"`
+		ResetTime         string   `json:"resetTime"`
+		ResetAt           string   `json:"resetAt"`
+	}
+	type jsonGroup struct {
+		DisplayName string       `json:"displayName"`
+		GroupName   string       `json:"groupName"`
+		Name        string       `json:"name"`
+		Buckets     []jsonBucket `json:"buckets"`
+	}
+	type jsonSummary struct {
+		Groups  []jsonGroup  `json:"groups"`
+		Buckets []jsonBucket `json:"buckets"`
+	}
+	var payload struct {
+		QuotaSummary *jsonSummary `json:"quotaSummary"`
+		Groups       []jsonGroup  `json:"groups"`
+		Buckets      []jsonBucket `json:"buckets"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		q.Error = i18n.T("quota.err.parse_failed")
+		return q
+	}
+	applyBucket := func(groupName string, b jsonBucket) {
+		bid := b.BucketID
+		if bid == "" {
+			bid = b.ID
+		}
+		if bid == "" && b.DisplayName == "" && b.Window == "" {
+			return
+		}
+		var remPct float64
+		switch {
+		case b.RemainingPercent != nil:
+			remPct = *b.RemainingPercent
+		case b.RemainingFraction != nil:
+			remPct = *b.RemainingFraction * 100.0
+		default:
+			remPct = 0.0
+		}
+		resetRaw := b.ResetTime
+		if resetRaw == "" {
+			resetRaw = b.ResetAt
+		}
+		assignBucketQuota(q, groupName, bid, b.DisplayName, b.Window, remPct, parseUsageResetTime(resetRaw))
+	}
+	applySummary := func(s *jsonSummary) {
+		if s == nil {
+			return
+		}
+		for _, g := range s.Groups {
+			gn := g.DisplayName
+			if gn == "" {
+				gn = g.GroupName
+			}
+			if gn == "" {
+				gn = g.Name
+			}
+			for _, b := range g.Buckets {
+				applyBucket(gn, b)
+			}
+		}
+		for _, b := range s.Buckets {
+			applyBucket("", b)
+		}
+	}
+	applySummary(payload.QuotaSummary)
+	applySummary(&jsonSummary{Groups: payload.Groups, Buckets: payload.Buckets})
+
+	if q.H5Rem == nil && q.D7Rem == nil && q.C5Rem == nil && q.C7Rem == nil {
+		q.Error = i18n.T("quota.err.no_lines")
+	}
+	return q
+}
+
+// MergeQuotaSnapshots merges non-nil bucket fields from fresh onto prev so partial
+// quota responses never wipe out other model pools' cached readings.
+func MergeQuotaSnapshots(prev, fresh *vault.Quota) *vault.Quota {
+	if fresh == nil {
+		return prev
+	}
+	if prev == nil {
+		return fresh
+	}
+	out := *fresh
+	if out.H5Rem == nil && prev.H5Rem != nil {
+		out.H5Rem, out.H5Used, out.H5Reset = clonePtr(prev.H5Rem), clonePtr(prev.H5Used), prev.H5Reset
+	}
+	if out.D7Rem == nil && prev.D7Rem != nil {
+		out.D7Rem, out.D7Used, out.D7Reset = clonePtr(prev.D7Rem), clonePtr(prev.D7Used), prev.D7Reset
+	}
+	if out.C5Rem == nil && prev.C5Rem != nil {
+		out.C5Rem, out.C5Used, out.C5Reset = clonePtr(prev.C5Rem), clonePtr(prev.C5Used), prev.C5Reset
+	}
+	if out.C7Rem == nil && prev.C7Rem != nil {
+		out.C7Rem, out.C7Used, out.C7Reset = clonePtr(prev.C7Rem), clonePtr(prev.C7Used), prev.C7Reset
+	}
+	return &out
 }
 
 func probeDirectGRPC(accessToken string, timeout time.Duration, now float64) (*vault.Quota, error) {

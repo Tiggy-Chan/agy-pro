@@ -806,3 +806,119 @@ func TestVaultTokenProviderSingleflightCoalescesConcurrentRefreshes(t *testing.T
 		}
 	}
 }
+
+func TestSeamlessPoolBucketRoutingAndPassiveQuotaSniff(t *testing.T) {
+	tmp := t.TempDir()
+	v := vault.New(tmp)
+	writeAcct := func(email, tok string) {
+		sid := vault.SlotIDForEmail(email)
+		p := filepath.Join(v.AccountsDir, sid, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": email,
+			"token": map[string]any{
+				"access_token":  tok,
+				"refresh_token": "r-" + email,
+				"expiry":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			},
+		})
+		if err := vault.AtomicWriteFile(p, raw, 0o600); err != nil {
+			t.Fatalf("write acct %s: %v", email, err)
+		}
+	}
+	writeAcct("alice@gmail.com", "tok-alice")
+	writeAcct("bob@gmail.com", "tok-bob")
+
+	f := func(x float64) *float64 { return &x }
+	_ = v.UpdateState(func(s *vault.State) {
+		s.Active = "alice@gmail.com"
+		s.Order = []string{"alice@gmail.com", "bob@gmail.com"}
+		s.Quotas["alice@gmail.com"] = &vault.Quota{H5Rem: f(90), D7Rem: f(80), C5Rem: f(0), C7Rem: f(0), At: float64(time.Now().Unix())}
+		s.Quotas["bob@gmail.com"] = &vault.Quota{H5Rem: f(0), D7Rem: f(0), C5Rem: f(85), C7Rem: f(90), At: float64(time.Now().Unix())}
+	})
+
+	var mu sync.Mutex
+	seen := map[string]string{}
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "retrieveUserQuotaSummary") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"quotaSummary":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.65,"resetTime":"2030-01-01T00:00:00Z"}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.55,"resetTime":"2030-01-05T00:00:00Z"}]}]}}`))
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		var m struct{ Model string `json:"model"` }
+		_ = json.Unmarshal(b, &m)
+		mu.Lock()
+		seen[m.Model] = r.Header.Get("Authorization")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok:" + m.Model))
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	upURL, _ := url.Parse(upstream.URL)
+	prov := NewVaultTokenProvider(v, "fake-agy", "alice@gmail.com", 0, true, nil)
+	p, err := Start(Options{
+		Provider:       prov,
+		InterceptHosts: []string{upURL.Hostname()},
+		UpstreamTLS:    &tls.Config{InsecureSkipVerify: true},
+		TempDir:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer p.Close()
+
+	pURL, _ := url.Parse(p.ProxyURL())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pURL),
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{RootCAs: p.CA().CertPool()},
+		},
+	}
+
+	// 1. Claude request proactively routes to bob while Gemini stays on alice
+	for _, model := range []string{"claude-sonnet-4-6", "gemini-4-neon-xhigh"} {
+		req, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:streamGenerateContent",
+			strings.NewReader(`{"model":"`+model+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok-alice")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s: %v", model, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d", model, resp.StatusCode)
+		}
+	}
+	mu.Lock()
+	claudeAuth := seen["claude-sonnet-4-6"]
+	geminiAuth := seen["gemini-4-neon-xhigh"]
+	mu.Unlock()
+	if claudeAuth != "Bearer tok-bob" || geminiAuth != "Bearer tok-alice" {
+		t.Fatalf("expected claude->bob and gemini->alice, got claude=%q gemini=%q", claudeAuth, geminiAuth)
+	}
+
+	// 2. Passive quota sniffing updates alice's state.json from official retrieveUserQuotaSummary 200
+	qReq, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:retrieveUserQuotaSummary", strings.NewReader(`{}`))
+	qReq.Header.Set("Content-Type", "application/json")
+	qReq.Header.Set("Authorization", "Bearer tok-alice")
+	qResp, err := client.Do(qReq)
+	if err != nil {
+		t.Fatalf("quota summary req: %v", err)
+	}
+	qBody, _ := io.ReadAll(qResp.Body)
+	_ = qResp.Body.Close()
+	if qResp.StatusCode != http.StatusOK || !strings.Contains(string(qBody), "3p-weekly") {
+		t.Fatalf("unexpected passthrough body: status=%d body=%q", qResp.StatusCode, string(qBody))
+	}
+	stAfter := v.LoadState()
+	qa := stAfter.Quotas["alice@gmail.com"]
+	if qa == nil || qa.H5Rem == nil || *qa.H5Rem != 65 || qa.C7Rem == nil || *qa.C7Rem != 55 {
+		t.Fatalf("expected passively sniffed H5=65%% C7=55%%, got %+v", qa)
+	}
+}

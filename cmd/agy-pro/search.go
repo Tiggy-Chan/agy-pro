@@ -19,6 +19,7 @@ func cmdSearch(rest []string) int {
 	var terms []string
 	cwdOnly := false
 	asJSON := false
+	surfaceMode := sessions.SurfaceAll
 	limit := 20
 
 	for i := 0; i < len(rest); i++ {
@@ -31,6 +32,12 @@ func cmdSearch(rest []string) int {
 			cwdOnly = true
 		case a == "--json":
 			asJSON = true
+		case a == "--desktop" || a == "--app":
+			surfaceMode = sessions.SurfaceDesktop
+		case a == "--cli":
+			surfaceMode = sessions.SurfaceCLI
+		case a == "--all-surfaces" || a == "--all":
+			surfaceMode = sessions.SurfaceAll
 		case (a == "--limit" || a == "-n") && i+1 < len(rest):
 			if n, err := strconv.Atoi(rest[i+1]); err == nil && n > 0 && n <= 200 {
 				limit = n
@@ -52,7 +59,7 @@ func cmdSearch(rest []string) int {
 	}
 
 	t0 := time.Now()
-	hits, err := sessions.SearchFullText("", query, limit)
+	hits, err := sessions.SearchFullTextSurfaces(surfaceMode, query, limit)
 	elapsedMs := time.Since(t0).Milliseconds()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
@@ -73,6 +80,7 @@ func cmdSearch(rest []string) int {
 	if asJSON {
 		type jsonHit struct {
 			ID            string `json:"id"`
+			Surface       string `json:"surface,omitempty"`
 			Title         string `json:"title"`
 			Workspace     string `json:"workspace"`
 			Steps         int    `json:"steps"`
@@ -92,6 +100,7 @@ func cmdSearch(rest []string) int {
 			}
 			out = append(out, jsonHit{
 				ID:            h.Session.ID,
+				Surface:       h.Session.Surface,
 				Title:         h.Session.Title,
 				Workspace:     h.Session.PrimaryWorkspace(home),
 				Steps:         h.Session.Steps,
@@ -142,6 +151,9 @@ func cmdSearch(rest []string) int {
 			shortID = shortID[:8]
 		}
 		var meta []string
+		if s.Surface == sessions.SurfaceDesktop {
+			meta = append(meta, ui.SAccent.Render("app"))
+		}
 		meta = append(meta, ui.SHeadDim.Render(shortID))
 		if ws := s.PrimaryWorkspace(home); ws != "-" {
 			meta = append(meta, ui.SDim.Render(ui.Truncate(ws, 26)))

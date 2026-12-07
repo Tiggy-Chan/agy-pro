@@ -900,8 +900,8 @@ type downloadSpec struct {
 }
 
 func cmdColabRun(v *vault.Vault, args []string) int {
-	var acctNeedle, gpu, tpu, sessName string
-	var highMem, keep bool
+	var acctNeedle, gpu, tpu, sessName, outNBPath string
+	var highMem, keep, inPlace, allowErrors bool
 	var timeout time.Duration
 	var downloads []downloadSpec
 	var scriptPath string
@@ -948,6 +948,15 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 			highMem = true
 		case a == "--keep":
 			keep = true
+		case (a == "--out" || a == "-o") && i+1 < len(args):
+			outNBPath = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--out="):
+			outNBPath = strings.TrimPrefix(a, "--out=")
+		case a == "--in-place":
+			inPlace = true
+		case a == "--allow-errors":
+			allowErrors = true
 		case a == "--timeout" && i+1 < len(args):
 			d, err := time.ParseDuration(args[i+1])
 			if err != nil {
@@ -985,11 +994,18 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 		fmt.Println(i18n.T("colab.run.usage"))
 		return 2
 	}
-	// Validate script exists BEFORE allocating a billable GPU VM!
+	// Validate script or notebook exists (and parses if .ipynb) BEFORE allocating a billable GPU VM!
 	rawScript, err := os.ReadFile(scriptPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
 		return 1
+	}
+	isNotebook := strings.HasSuffix(strings.ToLower(scriptPath), ".ipynb")
+	if isNotebook {
+		if _, nbErr := colab.ValidateNotebookJSON(rawScript); nbErr != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), nbErr)
+			return 2
+		}
 	}
 
 	candidates, err := colab.ResolveHardwareList(gpu, tpu, highMem)
@@ -1053,25 +1069,71 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 	}
 
 	fmt.Fprintf(os.Stderr, "%s %s\n", ui.SGoodB.Render("▸"), i18n.T("colab.run.started", rec.Name, rec.Accelerator, filepath.Base(scriptPath)))
-	wrapped := colab.WrapScriptForRun(string(rawScript), filepath.Base(scriptPath), scriptArgs)
-	res, err := client.Execute(ctx, rec, wrapped, colab.ExecOptions{
-		Timeout: timeout,
-		Store:   store,
-		OnStdout: func(chunk string) {
-			_, _ = os.Stdout.WriteString(chunk)
-		},
-		OnStderr: func(chunk string) {
-			_, _ = os.Stderr.WriteString(chunk)
-		},
-		KeepAlive: func(kaCtx context.Context) {
-			if tok, tErr := tokProv.Token(kaCtx, rec.Email, false); tErr == nil {
-				_ = client.KeepAlive(kaCtx, tok, rec.Endpoint)
+	keepAliveFn := func(kaCtx context.Context) {
+		if tok, tErr := tokProv.Token(kaCtx, rec.Email, false); tErr == nil {
+			_ = client.KeepAlive(kaCtx, tok, rec.Endpoint)
+		}
+	}
+
+	exitCode := 0
+	if isNotebook {
+		nbRes, nbErr := client.ExecuteNotebook(ctx, rec, rawScript, colab.NotebookOptions{
+			AllowErrors: allowErrors,
+			ExecTimeout: timeout,
+			Store:       store,
+			OnCellStart: func(idx, total int) {
+				fmt.Fprintf(os.Stderr, "  %s cell %d/%d...\n", ui.SHeadDim.Render("▸"), idx, total)
+			},
+			OnStdout: func(chunk string) {
+				_, _ = os.Stdout.WriteString(chunk)
+			},
+			OnStderr: func(chunk string) {
+				_, _ = os.Stderr.WriteString(chunk)
+			},
+			KeepAlive: keepAliveFn,
+		})
+		if nbRes != nil && len(nbRes.OutputJSON) > 0 {
+			dstNB := outNBPath
+			if dstNB == "" {
+				if inPlace {
+					dstNB = scriptPath
+				} else {
+					ext := filepath.Ext(scriptPath)
+					dstNB = strings.TrimSuffix(scriptPath, ext) + ".out" + ext
+				}
 			}
-		},
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
-		return 1
+			if wErr := vault.AtomicWriteFile(dstNB, nbRes.OutputJSON, 0o644); wErr != nil {
+				fmt.Fprintf(os.Stderr, "%s write output notebook %s: %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), dstNB, wErr)
+				return 1
+			}
+			fmt.Fprintf(os.Stderr, "%s Saved executed notebook -> %s (%d/%d cells, %d failed)\n",
+				ui.SGoodB.Render("✓"), ui.SBold.Render(dstNB), nbRes.ExecutedCells, nbRes.TotalCodeCells, nbRes.FailedCells)
+		}
+		if nbErr != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), nbErr)
+			return 1
+		}
+		if nbRes != nil {
+			exitCode = nbRes.ExitCode
+		}
+	} else {
+		wrapped := colab.WrapScriptForRun(string(rawScript), filepath.Base(scriptPath), scriptArgs)
+		res, err := client.Execute(ctx, rec, wrapped, colab.ExecOptions{
+			Timeout: timeout,
+			Store:   store,
+			OnStdout: func(chunk string) {
+				_, _ = os.Stdout.WriteString(chunk)
+			},
+			OnStderr: func(chunk string) {
+				_, _ = os.Stderr.WriteString(chunk)
+			},
+			KeepAlive: keepAliveFn,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+			return 1
+		}
+		exitCode = res.ExitCode
 	}
 
 	for _, dl := range downloads {
@@ -1092,7 +1154,7 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 	if keep {
 		fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmber.Render("!"), i18n.T("colab.run.kept", rec.Name, rec.Name))
 	}
-	return res.ExitCode
+	return exitCode
 }
 
 func cmdColabSSH(v *vault.Vault, args []string) int {
@@ -1660,18 +1722,34 @@ func cmdColabRates() int {
 
 func cmdColabWatch(v *vault.Vault, args []string) int {
 	interval := 5 * time.Minute
+	var autoStopIdle time.Duration
 	once := false
 	allAccounts := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("Usage: agy-pro colab watch [--interval 5m] [--once] [--all-accounts]")
+			fmt.Println("Usage: agy-pro colab watch [--interval 5m] [--auto-stop-idle 20m] [--once] [--all-accounts]")
 			return 0
 		case a == "--once":
 			once = true
 		case a == "--all-accounts":
 			allAccounts = true
+		case a == "--auto-stop-idle" && i+1 < len(args):
+			d, err := time.ParseDuration(args[i+1])
+			if err != nil || d < 2*time.Minute {
+				fmt.Fprintf(os.Stderr, "%s --auto-stop-idle must be >= 2m\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+				return 2
+			}
+			autoStopIdle = d
+			i++
+		case strings.HasPrefix(a, "--auto-stop-idle="):
+			d, err := time.ParseDuration(strings.TrimPrefix(a, "--auto-stop-idle="))
+			if err != nil || d < 2*time.Minute {
+				fmt.Fprintf(os.Stderr, "%s --auto-stop-idle must be >= 2m\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+				return 2
+			}
+			autoStopIdle = d
 		case a == "--interval" && i+1 < len(args):
 			d, err := time.ParseDuration(args[i+1])
 			if err != nil || d < 30*time.Second {
@@ -1715,6 +1793,41 @@ func cmdColabWatch(v *vault.Vault, args []string) int {
 		pCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		statuses := client.ProbeAll(pCtx, targets, tokProv.Token, store, colab.DefaultProbeMaxWorkers, nil)
 		cancel()
+
+		// Optional idle auto-stop cost guard: inspect live Jupyter kernel state and terminate VMs
+		// that have been continuously idle longer than autoStopIdle.
+		if autoStopIdle > 0 {
+			now := time.Now().UTC()
+			for _, rec := range store.ListSessionsSorted("") {
+				if rec == nil {
+					continue
+				}
+				fresh, fErr := client.EnsureSessionFresh(ctx, rec, tokProv.Token, store)
+				if fErr != nil || fresh == nil {
+					continue
+				}
+				rep, kErr := client.InspectKernelIdle(ctx, fresh, now)
+				if kErr != nil || rep == nil || !rep.Idle || rep.IdleFor < autoStopIdle {
+					continue
+				}
+				stopCtx, sCancel := context.WithTimeout(ctx, 30*time.Second)
+				after, sErr := client.StopEndpoint(stopCtx, fresh.Email, fresh.Endpoint, tokProv.Token, store)
+				sCancel()
+				if sErr == nil {
+					if after != nil {
+						statuses[fresh.Email] = after
+					}
+					msg := fmt.Sprintf("Auto-stopped idle Colab VM %s (%s, idle %s >= %s)", fresh.Name, fresh.Accelerator, rep.IdleFor.Round(time.Second), autoStopIdle)
+					fmt.Fprintf(os.Stderr, "[colab-guard] %s\n", msg)
+					if once {
+						notifier.NotifyInfoSync("agy-pro · Colab Auto-Stopped", msg)
+					} else {
+						notifier.NotifyInfo("agy-pro · Colab Auto-Stopped", msg)
+					}
+				}
+			}
+		}
+
 		activeVMs := 0
 		totalBurn := 0.0
 		var burningAccts []string

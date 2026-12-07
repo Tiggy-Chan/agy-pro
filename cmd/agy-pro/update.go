@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/plugin"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/updater"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
@@ -197,6 +198,20 @@ func cmdUpdate(rest []string) int {
 		shortSHA = shortSHA[:12]
 	}
 	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("update.done", "v"+vault.Version, rel.TagName, shortSHA))
+	// Automatically keep an already-installed Antigravity plugin synced with the updated binary/version.
+	if pst := plugin.InspectStatus(""); pst.Installed {
+		pArgs := []string{"plugin", "install"}
+		if pst.HasSidecar {
+			pArgs = append(pArgs, "--with-sidecar")
+		} else {
+			pArgs = append(pArgs, "--no-sidecar")
+		}
+		if out, pErr := exec.Command(exe, pArgs...).CombinedOutput(); pErr == nil {
+			fmt.Printf("  %s Synced Antigravity plugin (%s)\n", ui.SGood.Render("✓"), pst.Dir)
+		} else {
+			fmt.Fprintf(os.Stderr, "  %s plugin sync skipped: %v (%s)\n", ui.SAmber.Render("!"), pErr, strings.TrimSpace(string(out)))
+		}
+	}
 	if withAgy {
 		return runNativeAgyUpdate()
 	}

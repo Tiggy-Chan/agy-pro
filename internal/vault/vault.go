@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the build version string, overridable via -ldflags "-X .../internal/vault.Version=...".
-var Version = "0.1.4"
+var Version = "0.1.5"
 
 const (
 	Author  = "Tiggy-Chan"
@@ -60,6 +60,7 @@ type Cooldown struct {
 	Until  float64 `json:"until"`
 	Reason string  `json:"reason"`
 	At     float64 `json:"at"`
+	Pool   string  `json:"pool,omitempty"`
 }
 
 type Quota struct {
@@ -89,8 +90,9 @@ type State struct {
 	SeamlessDisabled   bool                 `json:"seamless_disabled,omitempty"`
 	Language           string               `json:"language,omitempty"`
 	FirstRunConfigured bool                 `json:"first_run_configured,omitempty"`
-	Cooldowns          map[string]*Cooldown `json:"cooldowns"`
-	Quotas             map[string]*Quota    `json:"quotas"`
+	Cooldowns          map[string]*Cooldown            `json:"cooldowns"`
+	PoolCooldowns      map[string]map[string]*Cooldown `json:"pool_cooldowns,omitempty"`
+	Quotas             map[string]*Quota               `json:"quotas"`
 	LastConv           map[string]string    `json:"last_conv"`
 }
 
@@ -136,6 +138,11 @@ func HomeDir() string {
 
 func AgyDir() string {
 	return filepath.Join(HomeDir(), ".gemini", "antigravity-cli")
+}
+
+// DesktopDir returns Antigravity Desktop App's data directory (~/.gemini/antigravity).
+func DesktopDir() string {
+	return filepath.Join(HomeDir(), ".gemini", "antigravity")
 }
 
 func ActiveTokenFile() string {
@@ -791,11 +798,12 @@ func (v *Vault) EnsureDirs() error {
 
 func newEmptyState() *State {
 	return &State{
-		Order:       []string{},
-		AutoCompact: DefaultAutoCompact,
-		Cooldowns:   map[string]*Cooldown{},
-		Quotas:      map[string]*Quota{},
-		LastConv:    map[string]string{},
+		Order:         []string{},
+		AutoCompact:   DefaultAutoCompact,
+		Cooldowns:     map[string]*Cooldown{},
+		PoolCooldowns: map[string]map[string]*Cooldown{},
+		Quotas:        map[string]*Quota{},
+		LastConv:      map[string]string{},
 	}
 }
 
@@ -817,6 +825,9 @@ func (v *Vault) LoadState() *State {
 	}
 	if st.Cooldowns == nil {
 		st.Cooldowns = map[string]*Cooldown{}
+	}
+	if st.PoolCooldowns == nil {
+		st.PoolCooldowns = map[string]map[string]*Cooldown{}
 	}
 	if st.Quotas == nil {
 		st.Quotas = map[string]*Quota{}
@@ -1046,6 +1057,7 @@ func (v *Vault) RemoveAccount(email string) bool {
 	}
 	st.Order = newOrder
 	delete(st.Cooldowns, acct.Email)
+	delete(st.PoolCooldowns, acct.Email)
 	delete(st.Quotas, acct.Email)
 	if st.Active == acct.Email {
 		if len(newOrder) > 0 {

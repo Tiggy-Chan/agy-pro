@@ -104,6 +104,7 @@ type DiskSessionRow struct {
 	BrainBytes int64  `json:"brain_bytes"`
 	TotalBytes int64  `json:"total_bytes"`
 	Open       bool   `json:"open"`
+	Surface    string `json:"surface,omitempty"`
 }
 
 type DiskAuditReport struct {

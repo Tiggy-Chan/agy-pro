@@ -146,7 +146,8 @@ agy-pro usage [--today|--7d|--all] [-w|--json] # 本地 Token 用量、7/14 天�
 agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + Ctrl+F FTS5 全文 + Enter/Ctrl+N）
 agy-pro search <关键词> [--cwd] [--json]        # <5ms 全历史对话正文 FTS5 检索与高亮命中片段
 agy-pro history [关键词] [--cwd] [--plain]      # 跨项目全局 Prompt 历史模糊搜索（Enter 复制，Ctrl+R 跳原会话）
-agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单
+agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单（支持 CLI + 桌面端）
+agy-pro handoff <会话ID> --to <desktop|cli>     # 安全离线单向交接 idle 会话（CLI ↔ 桌面端，活跃锁自动拒绝）
 agy-pro next [agy原生参数...]                  # 切到下个可用账号；带参数时直接按新号启动 agy
 agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；带参数时直接按该号启动 agy
 agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）

@@ -11,6 +11,7 @@
   "help.cmd.search": "全历史对话正文 FTS5 毫秒级检索（高亮命中片段，支持 --cwd / --json）",
   "help.cmd.history": "跨项目全局历史 Prompt 模糊搜索（一键复制剪贴板或直达原会话）",
   "help.cmd.export": "导出任意会话为纯净 Markdown 复盘稿，或 --files 查看本次改动文件与产物清单",
+  "help.cmd.handoff": "安全离线单向交接 idle 会话（CLI ↔ Desktop，--to desktop|cli）",
   "help.cmd.next": "切到下一个可用账号；带参数时直接按新号启动 agy",
   "help.cmd.use": "指定当前主号；带参数时直接按该号启动 agy",
   "help.cmd.auth": "凭据管理：登录新账号、导入 token 文件/目录、移除账号",
@@ -50,7 +51,7 @@
   "status.probing_progress": "正在查询额度 [%d/%d] %s (%s)",
   "status.hint.ui": "交互面板",
   "status.hint.refresh": "刷新实时额度",
-  "usage.cli.usage": "用法: agy-pro usage [--today | --7d | --all] [--json]",
+  "usage.cli.usage": "用法: agy-pro usage [--today | --7d | --all] [--all-surfaces | --desktop | --cli] [-w] [--json]",
   "usage.cli.empty": "%s暂无本地 LLM 调用记录（可试试 --7d 或 --all）。",
   "usage.cli.hint_range": "切换周期",
 
@@ -176,7 +177,7 @@
   "picker.key.fts": "全文/标题",
   "picker.key.esc": "清空/退出",
 
-  "search.usage": "用法: agy-pro search <关键词...> [--cwd] [--limit N] [--json]",
+  "search.usage": "用法: agy-pro search <关键词...> [--cwd] [--all-surfaces | --desktop | --cli] [--limit N] [--json]",
   "search.empty": "未在历史对话正文中找到匹配 %q 的记录。",
   "search.header": "全文检索 %q · %d 条命中 (%dms)",
   "search.footer_hint": "运行 %s 直接恢复对应会话，或在 %s 中按 Ctrl+F 交互式全文检索",
@@ -283,7 +284,7 @@
   "doctor.disk": "本地占盘    ",
   "doctor.pool_empty": "号池为空（请运行 agy-pro auth login）",
 
-  "clean.usage": "用法: agy-pro clean [--apply] [--json]  （默认只读审计，不删除任何文件）",
+  "clean.usage": "用法: agy-pro clean [--desktop | --cli | --all-surfaces] [--apply] [--json]  （默认只读审计，不删除任何文件）",
   "clean.title": "本地磁盘占用审计",
   "clean.total": "总计 %s",
   "clean.top_sessions": "占盘 Top 会话",
@@ -293,7 +294,7 @@
   "clean.nothing": "没有可安全清理的冗余文件。",
   "clean.done": "已安全清理 %d 项，释放 %s 磁盘空间。",
 
-  "export.usage": "用法: agy-pro export [会话ID或前缀] [-o 输出文件.md|-] [--tools] [--files] [--json]",
+  "export.usage": "用法: agy-pro export [会话ID或前缀] [--all-surfaces | --desktop | --cli] [-o 输出文件.md|-] [--tools] [--files] [--json]",
   "export.no_session": "未找到可导出的本地会话记录。",
   "export.ambiguous_id": "前缀 %q 匹配到 %d 个会话，请多输入几位字符。",
   "export.ok": "已导出纯净 Markdown 至 %s (%s)",
@@ -443,7 +444,7 @@
   "colab.sessions.empty": "当前号池无活跃 Colab 实例。",
   "colab.exec.usage": "用法: agy-pro colab exec [-s <会话名>] [--account <账号>] [-f script.py | -c 代码] [--timeout 30m] [--auto-stop]",
   "colab.exec.empty_code": "未提供待执行代码（请传入 -c <代码>、-f <脚本.py> 或标准输入）",
-  "colab.run.usage": "用法: agy-pro colab run [--account <账号>] [--gpu G4,A100,L4] [--tpu V6E1,V5E1] [--high-mem] [--keep] [--download 远端:本地] <script.py> [参数...]",
+  "colab.run.usage": "用法: agy-pro colab run [--account <账号>] [--gpu G4,A100,L4] [--tpu V6E1,V5E1] [--high-mem] [--keep] [--out out.ipynb] [--in-place] [--download 远端:本地] <script.py|notebook.ipynb> [参数...]",
   "colab.run.started": "正在 %s (%s) 上执行: %s",
   "colab.run.cleaned": "已自动停机释放 %s（剩余 %.2f CU，当前消耗 %.2f CU/h）",
   "colab.run.kept": "已保留实例 %s（--keep），用完请手动执行 `agy-pro colab stop -s %s`",

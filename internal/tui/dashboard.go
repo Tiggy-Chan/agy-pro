@@ -75,6 +75,7 @@ type model struct {
 	showSessFiles    bool
 	sessFilesCache   map[string]sessions.SessionArtifacts
 	usageScanner     *usage.Scanner
+	usageDesktop     *usage.Scanner
 	usageRange       usage.RangeKind
 	usageReport      *usage.Report
 	usageLoading     bool
@@ -111,6 +112,7 @@ func newModel(v *vault.Vault, agyBin string) model {
 		maskEmails:    ui.MaskEnabled(),
 		liveMeta:      map[string]vault.LiveSession{},
 		usageScanner:  usage.NewScanner("", ""),
+		usageDesktop:  usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()),
 		usageRange:    usage.RangeToday,
 		colabStore:    colab.NewStore(v.StateDir),
 		colabStatuses: map[string]*colab.AccountStatus{},
@@ -167,7 +169,7 @@ func (m *model) clampPoolOffset() {
 
 func (m *model) reloadSessions() {
 	m.liveMeta = m.vault.ListLiveSessions()
-	openList, _ := sessions.ListOpen("", "")
+	openList, _ := sessions.ListOpenAllSurfaces()
 	m.openCount = len(openList)
 	openSet := make(map[string]bool, len(openList))
 	for _, s := range openList {
@@ -177,12 +179,12 @@ func (m *model) reloadSessions() {
 	if !m.showAllSess {
 		m.sessionsList = openList
 	} else {
-		allList, err := sessions.ListActiveFirst("", 300)
+		allList, err := sessions.ListSurfaces(sessions.SurfaceAll, 300)
 		if err != nil {
 			m.sessionsList = openList
 		} else {
 			// Keep every genuinely open session (even brand-new 0-step windows) pinned first,
-			// followed by non-open historical conversations.
+			// followed by non-open historical conversations across CLI & Desktop.
 			merged := make([]sessions.Session, 0, len(openList)+len(allList))
 			merged = append(merged, openList...)
 			for _, s := range allList {
@@ -364,7 +366,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !msg.autoTried && m.usageRange == usage.RangeToday && msg.rep.Total.Calls == 0 {
 			m.usageRange = usage.Range7Days
 			m.usageLoading = true
-			return m, scanUsageCmd(m.usageScanner, m.usageRange, true, false)
+			return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 		}
 		rep := msg.rep
 		m.usageReport = &rep
@@ -598,18 +600,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.usageCursor = 0
 				m.usageLoading = true
 				m.toast = ""
-				return m, scanUsageCmd(m.usageScanner, m.usageRange, true, false)
+				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 			case "right", "l", "t":
 				m.usageRange = (m.usageRange + 1) % 3
 				m.usageCursor = 0
 				m.usageLoading = true
 				m.toast = ""
-				return m, scanUsageCmd(m.usageScanner, m.usageRange, true, false)
+				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 			case "r":
 				m.usageLoading = true
 				m.toast = i18n.T("ui.toast.usage_scanning")
 				m.toastStyle = ui.SHeadDim
-				return m, scanUsageCmd(m.usageScanner, m.usageRange, true, true)
+				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, true)
 			case "v":
 				m.usageByWorkspace = !m.usageByWorkspace
 				if m.usageByWorkspace {
@@ -693,7 +695,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if m.sessFilesCache == nil {
 							m.sessFilesCache = map[string]sessions.SessionArtifacts{}
 						}
-						if art, err := sessions.InspectSessionFiles("", sel.ID); err == nil {
+						if art, err := sessions.InspectSessionFiles(sel.SurfaceDir(), sel.ID); err == nil {
 							m.sessFilesCache[sel.ID] = art
 						}
 					}
@@ -702,7 +704,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "e":
 				if len(m.sessionsList) > 0 {
 					sel := m.sessionsList[m.sessCursor]
-					md, err := sessions.ExportMarkdown("", sel.ID, sel, false)
+					md, err := sessions.ExportMarkdown(sel.SurfaceDir(), sel.ID, sel, false)
 					if err != nil {
 						m.toast = fmt.Sprintf("! %v", err)
 						m.toastStyle = ui.SAmber
@@ -934,7 +936,7 @@ func (m model) switchTab(target int) (tea.Model, tea.Cmd) {
 	case tabUsage:
 		if m.usageReport == nil && !m.usageLoading {
 			m.usageLoading = true
-			return m, scanUsageCmd(m.usageScanner, m.usageRange, false, false)
+			return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, false, false)
 		}
 		return m, nil
 	case tabColab:
@@ -1396,7 +1398,9 @@ func (m model) renderSessionsBody(innerW int) string {
 
 		live, hasLive := m.liveMeta[s.ID]
 		acctCell := ui.SDim.Render("-")
-		if s.Open {
+		if s.Surface == sessions.SurfaceDesktop {
+			acctCell = ui.SAccent.Render("app")
+		} else if s.Open {
 			if hasLive {
 				acctCell = ui.SGood.Render(ui.Truncate(shortAccountLabel(live.Email, m.maskEmails), acctColW))
 			} else {
@@ -1482,7 +1486,7 @@ func (m model) renderSessionsBody(innerW int) string {
 	if m.showSessFiles {
 		art, ok := m.sessFilesCache[sel.ID]
 		if !ok {
-			if loaded, err := sessions.InspectSessionFiles("", sel.ID); err == nil {
+			if loaded, err := sessions.InspectSessionFiles(sel.SurfaceDir(), sel.ID); err == nil {
 				art = loaded
 			}
 		}

@@ -14,6 +14,7 @@ import (
 func cmdClean(rest []string) int {
 	apply := false
 	asJSON := false
+	surfaceMode := sessions.SurfaceCLI
 	for _, a := range rest {
 		switch a {
 		case "-h", "--help":
@@ -23,10 +24,19 @@ func cmdClean(rest []string) int {
 			apply = true
 		case "--json":
 			asJSON = true
+		case "--desktop", "--app":
+			surfaceMode = sessions.SurfaceDesktop
+		case "--cli":
+			surfaceMode = sessions.SurfaceCLI
+		case "--all-surfaces", "--all":
+			surfaceMode = sessions.SurfaceAll
+		default:
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
+			return 2
 		}
 	}
 
-	rep := sessions.AuditDisk("", nil)
+	rep := sessions.AuditDiskSurfaces(surfaceMode)
 
 	if apply {
 		freed, removed := sessions.CleanSafe(rep)
@@ -89,6 +99,9 @@ func cmdClean(rest []string) int {
 				shortID = shortID[:8]
 			}
 			title := ui.Truncate(r.Title, innerW-48)
+			if r.Surface == sessions.SurfaceDesktop {
+				title = ui.SAccent.Render("[app] ") + title
+			}
 			if r.Open {
 				title = ui.SGood.Render("● ") + title
 			}

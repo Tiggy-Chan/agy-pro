@@ -30,6 +30,16 @@ type Session struct {
 	Workspaces    []string
 	Running       bool
 	Open          bool
+	Surface       string // "", "cli", or "desktop"
+}
+
+// SurfaceDir returns the root data directory owning this session ("desktop" -> ~/.gemini/antigravity,
+// otherwise ~/.gemini/antigravity-cli).
+func (s Session) SurfaceDir() string {
+	if s.Surface == SurfaceDesktop {
+		return vault.DesktopDir()
+	}
+	return vault.AgyDir()
 }
 
 func DefaultDBPath() string {

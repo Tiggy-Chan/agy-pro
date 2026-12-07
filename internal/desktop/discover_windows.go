@@ -123,13 +123,34 @@ func InstallShortcut(agyProBin string) (string, error) {
 	if strings.ContainsAny(agyProBin, "\r\n\x00\"") {
 		return "", fmt.Errorf("invalid character in executable path")
 	}
-	dir := filepath.Join(vault.HomeDir(), "Desktop")
+	var dir string
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		dir = filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
+	} else {
+		dir = filepath.Join(vault.HomeDir(), "Desktop")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	// Double '%' so cmd.exe does not expand %VAR% inside double quotes.
+
+	lnkDst := filepath.Join(dir, "Antigravity (agy-pro).lnk")
+	iconPath := FindDesktopBinary()
+	if script, sErr := BuildWindowsShortcutScript(lnkDst, agyProBin, iconPath); sErr == nil {
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		if err := cmd.Run(); err == nil {
+			if _, statErr := os.Stat(lnkDst); statErr == nil {
+				return lnkDst, nil
+			}
+		}
+	}
+
+	// Fallback to .cmd launcher on Desktop if PowerShell WScript.Shell is unavailable.
+	deskDir := filepath.Join(vault.HomeDir(), "Desktop")
+	if err := os.MkdirAll(deskDir, 0o755); err != nil {
+		return "", err
+	}
 	esc := strings.ReplaceAll(agyProBin, "%", "%%")
-	dst := filepath.Join(dir, "Antigravity (agy-pro).cmd")
+	dst := filepath.Join(deskDir, "Antigravity (agy-pro).cmd")
 	content := fmt.Sprintf("@echo off\r\nstart \"\" /B \"%s\" app %%*\r\n", esc)
 	if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
 		return "", err

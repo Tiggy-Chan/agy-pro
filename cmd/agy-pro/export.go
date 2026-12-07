@@ -18,6 +18,7 @@ func cmdExport(rest []string) int {
 	includeTools := false
 	filesOnly := false
 	asJSON := false
+	surfaceMode := sessions.SurfaceAll
 
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
@@ -36,6 +37,12 @@ func cmdExport(rest []string) int {
 			filesOnly = true
 		case a == "--json":
 			asJSON = true
+		case a == "--desktop" || a == "--app":
+			surfaceMode = sessions.SurfaceDesktop
+		case a == "--cli":
+			surfaceMode = sessions.SurfaceCLI
+		case a == "--all-surfaces" || a == "--all":
+			surfaceMode = sessions.SurfaceAll
 		case !strings.HasPrefix(a, "-") && targetID == "":
 			targetID = a
 		default:
@@ -44,7 +51,7 @@ func cmdExport(rest []string) int {
 		}
 	}
 
-	list, _ := sessions.List("", 500)
+	list, _ := sessions.ListSurfaces(surfaceMode, 500)
 	if targetID == "" {
 		// Default to most recent conversation in current directory (or globally)
 		cwd, _ := os.Getwd()
@@ -63,30 +70,15 @@ func cmdExport(rest []string) int {
 		return 1
 	}
 
-	// Resolve short ID prefix cleanly
-	var matched sessions.Session
-	var hits []sessions.Session
-	low := strings.ToLower(strings.TrimSpace(targetID))
-	for _, s := range list {
-		if strings.ToLower(s.ID) == low {
-			hits = []sessions.Session{s}
-			break
-		}
-		if strings.HasPrefix(strings.ToLower(s.ID), low) {
-			hits = append(hits, s)
-		}
-	}
-	if len(hits) == 1 {
-		matched = hits[0]
-	} else if len(hits) > 1 {
-		fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("export.ambiguous_id", targetID, len(hits)))
+	// Resolve full ID or short prefix across selected surface(s)
+	matched, ownerDir, rErr := sessions.ResolveSessionInSurfaces(surfaceMode, targetID)
+	if rErr != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), rErr)
 		return 2
-	} else {
-		matched = sessions.Session{ID: targetID, Title: targetID}
 	}
 
 	if filesOnly {
-		art, err := sessions.InspectSessionFiles("", matched.ID)
+		art, err := sessions.InspectSessionFiles(ownerDir, matched.ID)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
 			return 1
@@ -96,6 +88,7 @@ func cmdExport(rest []string) int {
 			enc.SetIndent("", "  ")
 			_ = enc.Encode(map[string]any{
 				"conversation_id": matched.ID,
+				"surface":         matched.Surface,
 				"title":           matched.Title,
 				"summary":         art,
 			})
@@ -158,7 +151,7 @@ func cmdExport(rest []string) int {
 		return 0
 	}
 
-	md, err := sessions.ExportMarkdown("", matched.ID, matched, includeTools)
+	md, err := sessions.ExportMarkdown(ownerDir, matched.ID, matched, includeTools)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
 		return 1

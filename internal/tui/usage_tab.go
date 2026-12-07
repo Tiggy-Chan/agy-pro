@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -19,12 +20,24 @@ type usageLoadedMsg struct {
 	manual    bool
 }
 
-func scanUsageCmd(sc *usage.Scanner, rk usage.RangeKind, autoTried, forceRescan bool) tea.Cmd {
+func scanUsageCmd(cliSc, deskSc *usage.Scanner, rk usage.RangeKind, autoTried, forceRescan bool) tea.Cmd {
 	return func() tea.Msg {
-		if forceRescan && sc != nil {
-			sc.ClearCache()
+		if forceRescan {
+			if cliSc != nil {
+				cliSc.ClearCache()
+			}
+			if deskSc != nil {
+				deskSc.ClearCache()
+			}
 		}
-		rep := sc.Scan(rk, time.Now())
+		now := time.Now()
+		rep := cliSc.Scan(rk, now)
+		if deskSc != nil {
+			if _, err := os.Stat(usage.DesktopConversationsDir()); err == nil {
+				deskRep := deskSc.Scan(rk, now)
+				rep = usage.MergeReports(rk, rep, deskRep)
+			}
+		}
 		return usageLoadedMsg{rep: rep, autoTried: autoTried, manual: forceRescan}
 	}
 }

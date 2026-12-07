@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,15 +105,58 @@ func TestInstallShortcutContainsAppSubcommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	dst, err := InstallShortcut("/usr/local/bin/agy-pro")
 	if err != nil {
 		t.Fatalf("InstallShortcut: %v", err)
 	}
-	raw, err := os.ReadFile(dst)
+	info, err := os.Stat(dst)
 	if err != nil {
-		t.Fatalf("read shortcut %s: %v", dst, err)
+		t.Fatalf("stat shortcut %s: %v", dst, err)
 	}
-	if !strings.Contains(string(raw), "agy-pro") || !strings.Contains(string(raw), " app") {
-		t.Fatalf("unexpected shortcut contents:\n%s", string(raw))
+	if runtime.GOOS == "linux" && !info.IsDir() {
+		raw, err := os.ReadFile(dst)
+		if err != nil {
+			t.Fatalf("read shortcut %s: %v", dst, err)
+		}
+		if !strings.Contains(string(raw), "agy-pro") || !strings.Contains(string(raw), " app") {
+			t.Fatalf("unexpected shortcut contents:\n%s", string(raw))
+		}
+	}
+}
+
+func TestBuildDarwinAppBundleAndWindowsShortcutScript(t *testing.T) {
+	tmp := t.TempDir()
+	iconSrc := filepath.Join(tmp, "icon.icns")
+	_ = os.WriteFile(iconSrc, []byte("ICNS-FAKE"), 0o644)
+
+	appDir := filepath.Join(tmp, "Antigravity (agy-pro).app")
+	if err := BuildDarwinAppBundle(appDir, "/opt/my'bin/agy-pro", iconSrc); err != nil {
+		t.Fatalf("BuildDarwinAppBundle: %v", err)
+	}
+	plistRaw, err := os.ReadFile(filepath.Join(appDir, "Contents", "Info.plist"))
+	if err != nil || !strings.Contains(string(plistRaw), "CFBundleExecutable") || !strings.Contains(string(plistRaw), "AppIcon") {
+		t.Fatalf("invalid Info.plist: %s err=%v", string(plistRaw), err)
+	}
+	launchRaw, err := os.ReadFile(filepath.Join(appDir, "Contents", "MacOS", "launcher"))
+	if err != nil || !strings.Contains(string(launchRaw), `'/opt/my'\''bin/agy-pro' app "$@"`) {
+		t.Fatalf("invalid launcher script: %s err=%v", string(launchRaw), err)
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "Contents", "Resources", "AppIcon.icns")); err != nil {
+		t.Fatalf("expected copied AppIcon.icns: %v", err)
+	}
+	if err := BuildDarwinAppBundle(appDir, "/bad\nbin", ""); err == nil {
+		t.Fatalf("expected error for newline in binary path")
+	}
+
+	ps, err := BuildWindowsShortcutScript(`C:\Users\O'Brien\Antigravity.lnk`, `C:\Users\O'Brien\$(calc)\agy-pro.exe`, `C:\Program Files\Antigravity\Antigravity.exe`)
+	if err != nil {
+		t.Fatalf("BuildWindowsShortcutScript: %v", err)
+	}
+	if !strings.Contains(ps, `'C:\Users\O''Brien\Antigravity.lnk'`) || !strings.Contains(ps, `$sc.WindowStyle = 7`) || !strings.Contains(ps, `Antigravity.exe,0`) {
+		t.Fatalf("unexpected PowerShell script: %s", ps)
+	}
+	if _, err := BuildWindowsShortcutScript("a\nb.lnk", "agy-pro.exe", ""); err == nil {
+		t.Fatalf("expected control char rejection")
 	}
 }

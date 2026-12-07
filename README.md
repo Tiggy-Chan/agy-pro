@@ -147,7 +147,8 @@ agy-pro usage [--today|--7d|--all] [-w|--json] # Local token usage, 7d/14d spark
 agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
 agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies
 agy-pro history [query] [--cwd] [--plain]      # Fuzzy search global prompt history (Enter copies, Ctrl+R resumes)
-agy-pro export [ID] [-o file.md] [--files]     # Export clean Markdown transcript or inspect files changed & artifacts
+agy-pro export [ID] [-o file.md] [--files]     # Export clean Markdown transcript or inspect files changed & artifacts (CLI + Desktop)
+agy-pro handoff <ID> --to <desktop|cli>        # Safely clone an idle session between CLI and Desktop (locked sessions rejected)
 agy-pro next [native agy flags...]             # Switch to next ready account (launches agy immediately if flags given)
 agy-pro use <keyword> [native agy flags...]    # Switch active account (launches agy immediately if flags given)
 agy-pro auth <login | import [path] | rm <id>> # Credential management (login, import current/file/dir, remove)
