@@ -32,6 +32,7 @@ import (
 var validSubcommands = []string{
 	"auth",
 	"clean",
+	"colab",
 	"config",
 	"doctor",
 	"export",
@@ -111,6 +112,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro [flags...]", i18n.T("help.cmd.default")))
 	b.WriteString(cmdLine("agy-pro ui [--mask]", i18n.T("help.cmd.ui")))
 	b.WriteString(cmdLine("agy-pro status [-r|--reset]", i18n.T("help.cmd.status")))
+	b.WriteString(cmdLine("agy-pro colab [new|run|ssh|stop]", i18n.T("help.cmd.colab")))
 	b.WriteString(cmdLine("agy-pro usage [--today|--7d|--all]", i18n.T("help.cmd.usage")))
 	b.WriteString(cmdLine("agy-pro resume [ID] [flags]", i18n.T("help.cmd.resume")))
 	b.WriteString(cmdLine("agy-pro search <query>", i18n.T("help.cmd.search")))
@@ -385,7 +387,7 @@ func statusBadge(isActive, ok bool, kind string, q *vault.Quota, reservePct floa
 }
 
 func cmdStatus(v *vault.Vault, args []string) int {
-	var doRefresh, onlyActive, noAutoInit, asJSON, doReset, maskFlag bool
+	var doRefresh, onlyActive, noAutoInit, asJSON, doReset, maskFlag, showColab bool
 	for _, a := range args {
 		switch a {
 		case "-r", "--refresh":
@@ -398,6 +400,8 @@ func cmdStatus(v *vault.Vault, args []string) int {
 			doReset = true
 		case "--mask":
 			maskFlag = true
+		case "--colab":
+			showColab = true
 		case "--json":
 			asJSON = true
 		case "-h", "--help":
@@ -649,6 +653,7 @@ func cmdStatus(v *vault.Vault, args []string) int {
 		hints = append(hints, ui.KeyHint("agy-pro resume", shortID))
 	}
 	fmt.Println("  " + strings.Join(hints, ui.SDim.Render("  ·  ")))
+	printStatusColabSummary(v, order, active, masked, showColab)
 	return 0
 }
 
@@ -2176,6 +2181,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdUI(v, rest)
 	case "status":
 		return cmdStatus(v, rest)
+	case "colab":
+		return cmdColab(v, rest)
 	case "usage":
 		return cmdUsage(rest)
 	case "resume":

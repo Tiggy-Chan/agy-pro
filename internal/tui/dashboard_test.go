@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/colab"
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/sessions"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
@@ -427,5 +428,89 @@ func TestHistoryPickerBehavior(t *testing.T) {
 	m = next.(historyModel)
 	if cmd == nil || m.result.Action != HistoryPickResume || m.result.Entry.ConversationID != entries[0].ConversationID {
 		t.Fatalf("expected Ctrl+R resume result, got %+v", m.result)
+	}
+}
+
+func TestDashboardColabTabAndBurnAlert(t *testing.T) {
+	t.Setenv("AGY_PRO_LANG", "")
+	i18n.SetPref("en")
+	t.Cleanup(func() { i18n.SetPref("auto") })
+
+	tmp := t.TempDir()
+	v := vault.New(filepath.Join(tmp, "pool"))
+	for _, em := range []string{"pro@gmail.com", "free@gmail.com"} {
+		tok := filepath.Join(tmp, em+".tok")
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": em,
+			"token":          map[string]any{"access_token": "a", "refresh_token": "r", "expiry": "2030-01-01T00:00:00Z"},
+		})
+		_ = os.WriteFile(tok, raw, 0o600)
+		if _, err := v.ImportTokenFile(tok); err != nil {
+			t.Fatalf("import %s failed: %v", em, err)
+		}
+	}
+
+	m := newModel(v, "/usr/bin/true")
+	// Press '4' -> switches to tabColab and triggers async probe
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	m = next.(model)
+	if m.tab != tabColab || !m.colabLoading || cmd == nil {
+		t.Fatalf("expected key 4 to open tabColab, got tab=%d loading=%v cmd=%v", m.tab, m.colabLoading, cmd)
+	}
+
+	// Simulate live Colab probe showing an active A100 burning 5.30 CU/h
+	next, _ = m.Update(colabLoadedMsg{
+		statuses: map[string]*colab.AccountStatus{
+			"pro@gmail.com": {
+				Email: "pro@gmail.com",
+				CCU: &colab.CCUInfo{
+					CurrentBalance:        24.03,
+					ConsumptionRateHourly: 5.30,
+					AssignmentsCount:      1,
+					EligibleGPUs:          []string{"G4", "A100", "L4", "T4"},
+				},
+				Assignments: []colab.Assignment{
+					{Accelerator: "A100", Endpoint: "m-s-a100test", Variant: 1, MachineShape: colab.ShapeStandard},
+				},
+			},
+			"free@gmail.com": {
+				Email: "free@gmail.com",
+				CCU:   &colab.CCUInfo{CurrentBalance: 0, EligibleGPUs: []string{"T4"}},
+			},
+		},
+	})
+	m = next.(model)
+	view := m.View()
+	for _, want := range []string{"Colab ●1", "24.03", "5.30", "G4,A100,L4,T4", "m-s-a100test"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected Colab tab view to contain %q, got:\n%s", want, view)
+		}
+	}
+
+	// Press 'x' -> prompts [y/N] confirmation; Enter must cancel (not confirm!)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = next.(model)
+	if m.confirmStopColab != "pro@gmail.com" {
+		t.Fatalf("expected confirmStopColab=pro@gmail.com, got %q", m.confirmStopColab)
+	}
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(model)
+	if m.confirmStopColab != "" || cmd != nil || m.colabLoading {
+		t.Fatalf("expected Enter on [y/N] prompt to cancel cleanly, got confirm=%q loading=%v", m.confirmStopColab, m.colabLoading)
+	}
+
+	// Shrinking m.order while colabCursor points to tail must clamp safely without panicking
+	m.colabCursor = 5
+	m.reload()
+	_ = m.View()
+	if m.colabCursor != len(m.order)-1 {
+		t.Fatalf("expected colabCursor clamped to %d, got %d", len(m.order)-1, m.colabCursor)
+	}
+
+	// Press 'm' -> masks emails in Colab tab too
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	m = next.(model)
+	if strings.Contains(m.View(), "pro@gmail.com") || !strings.Contains(m.View(), "pr***@gmail.com") {
+		t.Fatalf("expected masked email in Colab tab view, got:\n%s", m.View())
 	}
 }

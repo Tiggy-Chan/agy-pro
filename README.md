@@ -41,10 +41,11 @@
   - **In-place mid-turn failover (default on Linux, macOS, and Windows)**: starts a child-scoped loopback HTTP/2 proxy with an ephemeral in-memory ECDSA CA bundled alongside system roots (exported read-only from the OS trust store / Windows `ROOT` store into a temporary `SSL_CERT_FILE` deleted on exit — never modifies the OS trust store). Intercepts **only** Google AI inference endpoints (all other domains pass through raw TCP untouched), pre-warms the next standby token in the background, and on `HTTP 429` / `RESOURCE_EXHAUSTED` transparently swaps the `Authorization: Bearer` token in milliseconds and replays the request — **zero process restart, zero TUI flicker, zero interrupted subagents or background tasks**.
   - **Automatic `--resume` fallback**: passing `--no-seamless` / `agy-pro config seamless off` (or hitting an unretryable mid-stream edge case) seamlessly falls back to proxy-free `agy --resume <id>` (`continue`), while a detached background verifier records exact 5h/7d reset timestamps and self-heals transient 429s.
   - Queries Gemini + Claude/GPT 5h/7d pools concurrently across all accounts via detached official `agy --print /usage` (100% upstream parity + automatic silent OAuth token renewal).
-- **3-in-1 Interactive Dashboard (`agy-pro ui`) & Standalone `agy-pro usage`**:
+- **4-in-1 Interactive Dashboard (`agy-pro ui`) & Standalone `agy-pro usage` / `agy-pro colab`**:
   - **Pool (`1`)**: Live dual-pool quota bars with vertical pagination for large pools, drain priority reordering (`J`/`K`), reserve & Auto-compact tuning (`+/-`, `[/]/a`), login/remove (`l`/`d`), privacy email masking (`m`), and instant language toggle (`g`).
   - **Open Sessions (`2`)**: Detects truly open `agy` terminals on this machine in `< 0.5ms` via non-blocking kernel locks (`flock` on Unix / `LockFileEx` on Windows) over `~/.gemini/antigravity-cli/presence/*.lock`, displaying live account, TTY, steps, **compaction count (`CMP`)**, **live context window size (`CTX`)**, and a rich session health strip (`turns`, `model`, `subagents`, `disk`). Press `a` for open/history, `f` to inspect modified files & artifacts, and `e` to export clean Markdown.
   - **Token Usage (`3` / `agy-pro usage`)**: Read-only parallel scanner over local `conversations/*.db` showing a **7d/14d daily Unicode sparkline trend (`▁▂▃▄▅▆▇█`)**, exact per-model breakdown, and **`v` / `--by-workspace`** toggle between Top Sessions and per-repository bills across **Today / 7 Days / All**.
+  - **Colab GPU Pool (`4` / `agy-pro colab`)**: Pure-Go, zero-Python Google Colab compute-unit monitor & GPU runner reusing your existing vault OAuth tokens directly (zero re-login). Tracks CU balances, hourly burn rates, unlocked GPU tiers (`T4`/`L4`/`A100`/`G4`/`H100`), 90-day FIFO expiry, and active-VM forget-to-stop alerts (`x`/`X` one-key shutdown). Supports `new`, one-shot auto-stop `run`, live streaming `exec`, file sync (`ls`/`upload`/`download`), multi-GPU auto-fallback (`--gpu G4,A100,L4`), and official `/colab/ssh` WebSocket `ProxyCommand`.
 - **Desktop App Parity in the Terminal**:
   - **FTS5 Full-Text Search (`agy-pro search` & `Ctrl+F` in `agy-pro resume`)**: Queries official `agy`'s read-only `conversations_fts` index in `< 5ms` across all historical user prompts and AI replies with highlighted snippets.
   - **Global Prompt History (`agy-pro history`)**: Fuzzy-search `~/.gemini/antigravity-cli/history.jsonl` across all projects — `Enter` copies to clipboard, `Ctrl+R` resumes the original session.
@@ -122,20 +123,21 @@ Then sign in 2+ Google accounts (or import your existing login) and launch:
 ```bash
 agy-pro auth import  # Optional: import your current active official agy file token
 agy-pro auth login   # Sign in via official `agy acp --login` (repeat for each account)
-agy-pro ui           # Open 3-tab dashboard (Pool / Open Sessions / Token Usage)
+agy-pro ui           # Open 4-tab dashboard (Pool / Open Sessions / Token Usage / Colab)
 agy-pro              # Launch native agy with default seamless 429 hot-swap
 ```
 
 ---
 
-## Core Commands (14)
+## Core Commands (15)
 
 ```bash
 agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
 agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g. --dangerously-skip-permissions)
 
-agy-pro ui [--mask]                            # 3-tab TUI dashboard (Pool / Open Sessions / Token Usage; m masks emails)
-agy-pro status [-r] [--active] [--reset]       # <5ms dual-pool board (-r live refresh, --reset clear cooldown, --mask, --json)
+agy-pro ui [--mask]                            # 4-tab TUI dashboard (Pool / Open Sessions / Token Usage / Colab; m masks emails)
+agy-pro status [-r] [--active] [--colab]       # <5ms dual-pool board (-r live refresh, --colab GPU summary, --reset, --mask, --json)
+agy-pro colab [status|new|run|exec|ssh|stop]   # Pure-Go Colab GPU monitor, auto-fallback (--gpu G4,A100,L4), SSH & stop guard
 agy-pro usage [--today|--7d|--all] [-w|--json] # Local token usage, 7d/14d sparkline & per-workspace breakdown
 agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
 agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies

@@ -13,6 +13,11 @@ import (
 )
 
 func lockFileExclusive(f *os.File) error {
+	return LockFileExclusive(f)
+}
+
+// LockFileExclusive acquires a blocking exclusive kernel lock on f.
+func LockFileExclusive(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_EX)
 }
 

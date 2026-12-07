@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/colab"
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
@@ -50,6 +51,8 @@ const (
 	tabPool             = 0
 	tabSessions         = 1
 	tabUsage            = 2
+	tabColab            = 3
+	tabCount            = 4
 )
 
 type model struct {
@@ -77,6 +80,12 @@ type model struct {
 	usageLoading     bool
 	usageCursor      int
 	usageByWorkspace bool
+	colabStore       *colab.Store
+	colabStatuses    map[string]*colab.AccountStatus
+	colabLoaded      bool
+	colabLoading     bool
+	colabCursor      int
+	confirmStopColab string
 	homeDir       string
 	width         int
 	height        int
@@ -103,6 +112,8 @@ func newModel(v *vault.Vault, agyBin string) model {
 		liveMeta:      map[string]vault.LiveSession{},
 		usageScanner:  usage.NewScanner("", ""),
 		usageRange:    usage.RangeToday,
+		colabStore:    colab.NewStore(v.StateDir),
+		colabStatuses: map[string]*colab.AccountStatus{},
 		spinner:       sp,
 		refreshing:    map[string]bool{},
 		autoRefreshOn: true,
@@ -112,6 +123,7 @@ func newModel(v *vault.Vault, agyBin string) model {
 	}
 	m.reload()
 	m.reloadSessions()
+	m.reloadColabCache()
 	for i, e := range m.order {
 		if e == m.state.Active {
 			m.cursor = i
@@ -287,6 +299,12 @@ func (m *model) reload() {
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
+	if m.colabCursor >= len(m.order) && len(m.order) > 0 {
+		m.colabCursor = len(m.order) - 1
+	}
+	if m.colabCursor < 0 {
+		m.colabCursor = 0
+	}
 	m.clampPoolOffset()
 }
 
@@ -414,8 +432,62 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case colabLoadedMsg:
+		m.colabLoading = false
+		m.colabLoaded = true
+		if m.colabStatuses == nil {
+			m.colabStatuses = map[string]*colab.AccountStatus{}
+		}
+		for k, v := range msg.statuses {
+			m.colabStatuses[k] = v
+		}
+		_, burn, vms, _ := m.colabTotals()
+		if vms > 0 || burn > 0.001 {
+			m.toast = i18n.T("ui.colab.burn_warning", vms, burn)
+			m.toastStyle = ui.SAmberB
+		} else if msg.manual {
+			m.toast = i18n.T("ui.toast.colab_refreshed")
+			m.toastStyle = ui.SGood
+		} else if m.toast == i18n.T("ui.toast.colab_refreshing") {
+			m.toast = ""
+		}
+		return m, nil
+
+	case colabStoppedMsg:
+		m.colabLoading = false
+		m.reloadColabCache()
+		if msg.err != nil {
+			m.toast = fmt.Sprintf("! %v", msg.err)
+			m.toastStyle = ui.SAmber
+		} else if msg.stopped == 0 {
+			m.toast = i18n.T("colab.stop.none_running")
+			m.toastStyle = ui.SDim
+		} else {
+			m.toast = i18n.T("ui.toast.colab_stopped", msg.stopped, msg.burn)
+			m.toastStyle = ui.SGood
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		k := msg.String()
+		if m.confirmStopColab != "" {
+			if k == "y" || k == "Y" {
+				target := m.confirmStopColab
+				m.confirmStopColab = ""
+				m.colabLoading = true
+				targets := []string{target}
+				if target == "*" {
+					targets = m.order
+				}
+				m.toast = i18n.T("ui.toast.colab_stopping")
+				m.toastStyle = ui.SAmber
+				return m, stopColabCmd(m.vault, m.agyBin, targets, target)
+			}
+			m.confirmStopColab = ""
+			m.toast = i18n.T("ui.toast.colab_stop_cancelled")
+			m.toastStyle = ui.SDim
+			return m, nil
+		}
 		if m.confirmDel != "" {
 			if k == "y" || k == "Y" || k == "d" || k == "enter" {
 				target := m.confirmDel
@@ -456,10 +528,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case "tab":
-			return m.switchTab((m.tab + 1) % 3)
+			return m.switchTab((m.tab + 1) % tabCount)
 
 		case "shift+tab":
-			return m.switchTab((m.tab + 2) % 3)
+			return m.switchTab((m.tab + tabCount - 1) % tabCount)
 
 		case "1":
 			return m.switchTab(tabPool)
@@ -469,6 +541,54 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "3":
 			return m.switchTab(tabUsage)
+
+		case "4":
+			return m.switchTab(tabColab)
+		}
+
+		if m.tab == tabColab {
+			switch k {
+			case "up", "k":
+				if len(m.order) > 0 && m.colabCursor > 0 {
+					m.colabCursor--
+				}
+				return m, nil
+			case "down", "j":
+				if len(m.order) > 0 && m.colabCursor < len(m.order)-1 {
+					m.colabCursor++
+				}
+				return m, nil
+			case "r":
+				if len(m.order) > 0 && !m.colabLoading {
+					m.colabLoading = true
+					m.toast = i18n.T("ui.toast.colab_refreshing")
+					m.toastStyle = ui.SHeadDim
+					return m, refreshColabCmd(m.vault, m.agyBin, m.order, true)
+				}
+				return m, nil
+			case "x":
+				if len(m.order) > 0 {
+					if m.colabCursor >= len(m.order) {
+						m.colabCursor = len(m.order) - 1
+					}
+					if m.colabCursor < 0 {
+						m.colabCursor = 0
+					}
+					target := m.order[m.colabCursor]
+					m.confirmStopColab = target
+					m.toast = i18n.T("ui.toast.confirm_stop_colab", m.dispEmail(target))
+					m.toastStyle = ui.SAmberB
+				}
+				return m, nil
+			case "X":
+				if len(m.order) > 0 {
+					m.confirmStopColab = "*"
+					m.toast = i18n.T("ui.toast.confirm_stop_colab_all")
+					m.toastStyle = ui.SAmberB
+				}
+				return m, nil
+			}
+			return m, nil
 		}
 
 		if m.tab == tabUsage {
@@ -817,6 +937,15 @@ func (m model) switchTab(target int) (tea.Model, tea.Cmd) {
 			return m, scanUsageCmd(m.usageScanner, m.usageRange, false, false)
 		}
 		return m, nil
+	case tabColab:
+		m.reloadColabCache()
+		if !m.colabLoaded && !m.colabLoading && len(m.order) > 0 {
+			m.colabLoading = true
+			m.toast = i18n.T("ui.toast.colab_refreshing")
+			m.toastStyle = ui.SHeadDim
+			return m, refreshColabCmd(m.vault, m.agyBin, m.order, false)
+		}
+		return m, nil
 	default:
 		return m, nil
 	}
@@ -854,15 +983,17 @@ func (m model) View() string {
 		}
 	}
 
-	// ---- Header with 3 Tabs: Pool / Open Sessions / Token Usage ----
+	// ---- Header with 4 Tabs: Pool / Open Sessions / Token Usage / Colab ----
 	runCnt := m.runningSessionCount()
 	sessLabel := i18n.T("ui.tab.open")
 	if m.openCount > 0 {
 		sessLabel = i18n.T("ui.tab.open_n", m.openCount)
 	}
+	colabCU, colabBurn, colabVMs, _ := m.colabTotals()
 	pillPool := ui.SDim.Render(i18n.T("ui.tab.pool"))
 	pillSess := ui.SDim.Render(sessLabel)
 	pillUsage := ui.SDim.Render(i18n.T("ui.tab.usage"))
+	pillColab := renderColabTabPill(m.tab == tabColab, colabVMs)
 	switch m.tab {
 	case tabPool:
 		pillPool = ui.BadgeActive.Render(i18n.T("ui.tab.pool"))
@@ -872,7 +1003,7 @@ func (m model) View() string {
 		pillUsage = ui.BadgeActive.Render(i18n.T("ui.tab.usage"))
 	}
 
-	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version) + "  " + pillPool + " " + pillSess + " " + pillUsage
+	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version) + "  " + pillPool + " " + pillSess + " " + pillUsage + " " + pillColab
 	var headerLine string
 	switch m.tab {
 	case tabPool:
@@ -943,6 +1074,14 @@ func (m model) View() string {
 		} else {
 			headerLine += "  " + rightHead
 		}
+	case tabColab:
+		rightHead := renderColabRightHead(colabCU, colabBurn, colabVMs)
+		headerLine = leftHead
+		if gap := innerW - lipgloss.Width(leftHead) - lipgloss.Width(rightHead); gap > 1 {
+			headerLine += strings.Repeat(" ", gap) + rightHead
+		} else {
+			headerLine += "  " + rightHead
+		}
 	}
 
 	// ---- Body ----
@@ -950,7 +1089,9 @@ func (m model) View() string {
 	body.WriteString(headerLine + "\n")
 	body.WriteString(ui.Hairline(innerW) + "\n")
 
-	if m.tab == tabUsage {
+	if m.tab == tabColab {
+		body.WriteString(m.renderColabBody(innerW))
+	} else if m.tab == tabUsage {
 		body.WriteString(m.renderUsageBody(innerW))
 	} else if m.tab == tabSessions {
 		body.WriteString(m.renderSessionsBody(innerW))
@@ -1058,9 +1199,20 @@ func (m model) View() string {
 	// ---- Footer Keybinds ----
 	var keys []string
 	switch m.tab {
+	case tabColab:
+		keys = []string{
+			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
+			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
+			ui.KeyHint("r", i18n.T("ui.key.refresh")),
+			ui.KeyHint("x", i18n.T("ui.key.colab_stop_one")),
+			ui.KeyHint("X", i18n.T("ui.key.colab_stop_all")),
+			ui.KeyHint("m", i18n.T("ui.key.mask")),
+			ui.KeyHint("g", i18n.T("ui.key.lang")),
+			ui.KeyHint("q", i18n.T("ui.key.quit")),
+		}
 	case tabUsage:
 		keys = []string{
-			ui.KeyHint("tab/1-3", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
 			ui.KeyHint("←/→/t", i18n.T("ui.key.range")),
 			ui.KeyHint("v", i18n.T("ui.key.usage_view")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.pick_sess")),
@@ -1072,7 +1224,7 @@ func (m model) View() string {
 		}
 	case tabSessions:
 		keys = []string{
-			ui.KeyHint("tab/1-3", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("a", i18n.T("ui.key.scope_open_hist")),
 			ui.KeyHint("f", i18n.T("ui.key.sess_files")),
@@ -1086,7 +1238,7 @@ func (m model) View() string {
 		}
 	default:
 		keys = []string{
-			ui.KeyHint("tab/1-3", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("enter", i18n.T("ui.key.launch")),
 			ui.KeyHint("s", i18n.T("ui.key.set_active")),
