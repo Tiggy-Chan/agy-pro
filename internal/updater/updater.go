@@ -264,7 +264,7 @@ func (ir *idleTimeoutReader) Read(p []byte) (int, error) {
 	if n > 0 && ir.timer != nil {
 		ir.timer.Reset(ir.timeout)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		ir.mu.Lock()
 		timedOut := ir.fired
 		ir.mu.Unlock()
@@ -366,6 +366,11 @@ func fetchReleaseViaWebRedirect(ctx context.Context, opts Options, tag string) (
 		return syntheticReleaseForTag(opts.webBase(), opts.repo(), tag), nil
 	}
 	baseClient := opts.client()
+	if opts.HTTPClient == nil {
+		if tr, ok := baseClient.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
 	noRedirClient := &http.Client{
 		Timeout:   baseClient.Timeout,
 		Transport: baseClient.Transport,
@@ -437,6 +442,11 @@ func FetchRelease(ctx context.Context, opts Options, tag string) (*ReleaseInfo, 
 	}
 
 	client := opts.client()
+	if opts.HTTPClient == nil {
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
 	maxAttempts := opts.metaRetries()
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -546,6 +556,11 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 
 	// 1. Fetch and parse checksums.txt (with transient retry)
 	metaClient := opts.client()
+	if opts.HTTPClient == nil {
+		if tr, ok := metaClient.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
 	var csRaw []byte
 	var csErr error
 	metaMax := opts.metaRetries()
@@ -575,7 +590,11 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 			csErr = nil
 			break
 		}
-		csErr = fmt.Errorf("download checksums.txt failed (HTTP %d): %v", csResp.StatusCode, readErr)
+		if readErr != nil {
+			csErr = fmt.Errorf("download checksums.txt failed (HTTP %d): %w", csResp.StatusCode, readErr)
+		} else {
+			csErr = fmt.Errorf("download checksums.txt failed (HTTP %d)", csResp.StatusCode)
+		}
 		if readErr == nil && !isRetryableStatus(csResp.StatusCode) {
 			return "", csErr
 		}
@@ -597,14 +616,28 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 		return "", fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
 	tmpPath := tmpFile.Name()
+	tmpClosed := false
+	closeTmp := func() error {
+		if tmpClosed {
+			return nil
+		}
+		tmpClosed = true
+		return tmpFile.Close()
+	}
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
+			_ = closeTmp()
 			_ = os.Remove(tmpPath)
 		}
 	}()
 
 	dlClient := opts.downloadClient()
+	if opts.HTTPClient == nil {
+		if tr, ok := dlClient.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
 	idleTimeout := opts.idleTimeout()
 	maxAttempts := opts.downloadRetries()
 	totalSize := int64(-1)
@@ -651,6 +684,7 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 			return err
 		}
 		downloaded = 0
+		startedAt = time.Now()
 		return nil
 	}
 
@@ -665,34 +699,44 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 		binReq.Header.Set("User-Agent", "agy-pro/"+vault.Version)
 		if downloaded > 0 {
 			binReq.Header.Set("Range", fmt.Sprintf("bytes=%d-", downloaded))
-			if etag != "" {
+			// RFC 9110 §13.1.5 forbids weak ETags (W/"...") in If-Range.
+			if etag != "" && !strings.HasPrefix(etag, "W/") && !strings.HasPrefix(etag, "w/") {
 				binReq.Header.Set("If-Range", etag)
 			}
 		}
 
 		// Guard header wait with idleTimeout as well (covers custom HTTPClients without ResponseHeaderTimeout).
 		var hdrTimedOut bool
+		var hdrDone bool
 		var hdrMu sync.Mutex
 		var hdrTimer *time.Timer
 		if idleTimeout > 0 {
 			hdrTimer = time.AfterFunc(idleTimeout, func() {
 				hdrMu.Lock()
+				if hdrDone {
+					hdrMu.Unlock()
+					return
+				}
 				hdrTimedOut = true
 				hdrMu.Unlock()
 				reqCancel()
 			})
 		}
 		binResp, err := dlClient.Do(binReq)
+		hdrMu.Lock()
+		hdrDone = true
+		stalledHdr := hdrTimedOut
+		hdrMu.Unlock()
 		if hdrTimer != nil {
 			hdrTimer.Stop()
 		}
-		if err != nil {
-			hdrMu.Lock()
-			stalledHdr := hdrTimedOut
-			hdrMu.Unlock()
-			if stalledHdr {
-				return false, ctx.Err() == nil, fmt.Errorf("download %s: awaiting response headers timed out after %s: %w", assetName, idleTimeout, context.DeadlineExceeded)
+		if stalledHdr {
+			if binResp != nil && binResp.Body != nil {
+				_ = binResp.Body.Close()
 			}
+			return false, ctx.Err() == nil, fmt.Errorf("download %s: awaiting response headers timed out after %s: %w", assetName, idleTimeout, context.DeadlineExceeded)
+		}
+		if err != nil {
 			return false, ctx.Err() == nil, fmt.Errorf("download %s: %w", assetName, err)
 		}
 		defer binResp.Body.Close()
@@ -730,14 +774,16 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 					return false, false, err
 				}
 			}
-			if binResp.ContentLength > 0 {
+			if binResp.ContentLength >= 0 {
 				totalSize = binResp.ContentLength
 			}
 			if totalSize > maxBinaryBytes {
 				return false, false, fmt.Errorf("download %s: binary size %d exceeds %d byte cap", assetName, totalSize, maxBinaryBytes)
 			}
-			if et := strings.TrimSpace(binResp.Header.Get("ETag")); et != "" {
+			if et := strings.TrimSpace(binResp.Header.Get("ETag")); et != "" && !strings.HasPrefix(et, "W/") && !strings.HasPrefix(et, "w/") {
 				etag = et
+			} else if binResp.Header.Get("ETag") != "" {
+				etag = ""
 			}
 
 		default:
@@ -783,7 +829,7 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 		if attempt > 1 {
 			emitProgress(attempt, true)
 			if err := sleepWithContext(ctx, opts.retryDelay()*time.Duration(attempt-1)); err != nil {
-				_ = tmpFile.Close()
+				_ = closeTmp()
 				return "", fmt.Errorf("download %s: %w", assetName, err)
 			}
 		}
@@ -794,13 +840,13 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 		}
 		lastErr = err
 		if !retryable {
-			_ = tmpFile.Close()
+			_ = closeTmp()
 			return "", lastErr
 		}
 	}
 
 	if !completed {
-		_ = tmpFile.Close()
+		_ = closeTmp()
 		if lastErr == nil {
 			lastErr = fmt.Errorf("download %s failed after %d attempts", assetName, maxAttempts)
 		}
@@ -808,21 +854,21 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 	}
 
 	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
+		_ = closeTmp()
 		return "", err
 	}
 
 	// 3. Strict SHA-256 verification over full downloaded file before touching target binary
 	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
-		_ = tmpFile.Close()
+		_ = closeTmp()
 		return "", err
 	}
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, tmpFile); err != nil {
-		_ = tmpFile.Close()
+		_ = closeTmp()
 		return "", err
 	}
-	if err := tmpFile.Close(); err != nil {
+	if err := closeTmp(); err != nil {
 		return "", err
 	}
 

@@ -165,7 +165,7 @@ agy-pro doctor [--mask]                        # 运行环境隔离、上游数�
 | `AGY_PRO_RESUME_PROMPT` | 自定义撞 429 自动续跑时发送的提示词（默认 `continue`） |
 | `AGY_PRO_LANG` | 覆写界面语言（`en` / `zh`） |
 | `AGY_PRO_NO_TITLE=1` | 关闭 OSC 0 终端标签页标题更新 |
-| `AGY_PRO_LIVE_TITLE=1` | 显式开启会话运行期间的实时 OSC 0 标签页动画更新（默认在 `agy` 运行期间暂停写入，彻底杜绝并发写 TTY 导致的重影/重复显示） |
+| `AGY_PRO_LIVE_TITLE=0` | 暂停 `agy` 运行期间的标签页实时转圈更新（默认开启：Unix 单次原子 OSC 0 写入并在 BSD/macOS 启用 `TIOCOUTQ` 缓冲守卫，macOS `Terminal.app` 自动规避 `0x9C`，Windows 走带外 `SetConsoleTitleW`） |
 | `AGY_PRO_NO_AWAKE=1` | 关闭任务运行期间动态防系统休眠守卫 |
 | `AGY_PRO_NO_NOTIFY=1` | 关闭任务完成、等待审批与 429 切号系统桌面通知 |
 | `AGY_PRO_STATE_DIR` | 指定独立号池与状态目录（默认 `~/.local/state/agy-pro` 或 `%LOCALAPPDATA%\agy-pro`） |

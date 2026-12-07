@@ -395,6 +395,11 @@ func queryConvStepActivity(db *sql.DB) ConvStepActivity {
 			act.HasActiveStep = true
 			act.HasWaitingStep = true
 		}
+		// Never cross back past a USER_INPUT turn boundary: orphaned unfinished steps
+		// from an earlier crashed turn must not pin the current finished turn as RUNNING.
+		if stType == StepTypeUserInput {
+			break
+		}
 	}
 	return act
 }
@@ -416,11 +421,14 @@ type LiveMeta struct {
 // and the active conversation's private conversations/<id>.db for low-overhead (<0.2ms)
 // live polling of conversation title (/rename) and tamper-proof run status.
 type MetaReader struct {
-	dbPath     string
-	db         *sql.DB
-	convID     string
-	convDBPath string
-	convDB     *sql.DB
+	dbPath      string
+	db          *sql.DB
+	convID      string
+	convDBPath  string
+	convDB      *sql.DB
+	cacheConvID string
+	lastTitle   string
+	lastPreview string
 }
 
 func OpenMetaReader(dbPath string) *MetaReader {
@@ -513,41 +521,57 @@ func (r *MetaReader) hasActiveChildSubagent(convID string) bool {
 
 func (r *MetaReader) Lookup(convID string) (LiveMeta, bool) {
 	id := strings.TrimSpace(convID)
-	if id == "" || !r.ensureOpen() {
+	if id == "" {
 		return LiveMeta{LastStepIdx: -1}, false
+	}
+	if id != r.cacheConvID {
+		r.cacheConvID = id
+		r.lastTitle = ""
+		r.lastPreview = ""
 	}
 	var title, preview, status string
 	var notFullyIdle int
-	err := r.db.QueryRow(`
-		SELECT COALESCE(title, ''), COALESCE(preview, ''), COALESCE(status, ''), COALESCE(not_fully_idle, 0)
-		FROM conversation_summaries
-		WHERE conversation_id = ?
-	`, id).Scan(&title, &preview, &status, &notFullyIdle)
-	if err != nil {
-		// Only fall back to legacy 3-column query if the schema actually lacks not_fully_idle;
-		// NEVER silently drop not_fully_idle on transient SQLITE_BUSY!
-		if isMissingColumnErr(err) {
+	summaryOK := false
+	if r.ensureOpen() {
+		err := r.db.QueryRow(`
+			SELECT COALESCE(title, ''), COALESCE(preview, ''), COALESCE(status, ''), COALESCE(not_fully_idle, 0)
+			FROM conversation_summaries
+			WHERE conversation_id = ?
+		`, id).Scan(&title, &preview, &status, &notFullyIdle)
+		if err == nil {
+			summaryOK = true
+		} else if isMissingColumnErr(err) {
 			if err2 := r.db.QueryRow(`
 				SELECT COALESCE(title, ''), COALESCE(preview, ''), COALESCE(status, '')
 				FROM conversation_summaries
 				WHERE conversation_id = ?
-			`, id).Scan(&title, &preview, &status); err2 != nil {
-				return LiveMeta{LastStepIdx: -1}, false
+			`, id).Scan(&title, &preview, &status); err2 == nil {
+				summaryOK = true
 			}
-		} else {
-			return LiveMeta{LastStepIdx: -1}, false
 		}
 	}
+
 	act := queryConvStepActivity(r.ensureConvOpen(id))
-	activeChild := r.hasActiveChildSubagent(id)
+	if !summaryOK && !act.Known {
+		return LiveMeta{LastStepIdx: -1}, false
+	}
+
+	if summaryOK {
+		r.lastTitle = singleLine(title)
+		r.lastPreview = singleLine(preview)
+	}
+	activeChild := false
+	if summaryOK {
+		activeChild = r.hasActiveChildSubagent(id)
+	}
 
 	up := strings.ToUpper(strings.TrimSpace(status))
 	waiting := strings.Contains(up, "WAITING") || act.HasWaitingStep
-	summaryRunning := up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY" || waiting || notFullyIdle != 0
+	summaryRunning := summaryOK && (up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY" || strings.Contains(up, "WAITING") || notFullyIdle != 0)
 	running := summaryRunning || act.HasActiveStep || activeChild
 	return LiveMeta{
-		Title:          singleLine(title),
-		Preview:        singleLine(preview),
+		Title:          r.lastTitle,
+		Preview:        r.lastPreview,
 		Running:        running,
 		Waiting:        waiting,
 		HasActiveStep:  act.HasActiveStep,
@@ -572,6 +596,9 @@ func (r *MetaReader) Close() {
 		_ = r.db.Close()
 		r.db = nil
 	}
+	r.cacheConvID = ""
+	r.lastTitle = ""
+	r.lastPreview = ""
 }
 
 // SchemaStatus summarizes read-only upstream schema compatibility for conversation_summaries.db.

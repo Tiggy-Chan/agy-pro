@@ -27,6 +27,7 @@ type RunningStateTracker struct {
 	lastStepIdx        int
 	lastStrongActiveAt time.Time
 	idleSince          time.Time
+	suppressTTFB       bool
 }
 
 func NewRunningStateTracker() *RunningStateTracker {
@@ -46,6 +47,7 @@ func (t *RunningStateTracker) Reset() {
 	t.lastStepIdx = -1
 	t.lastStrongActiveAt = time.Time{}
 	t.idleSince = time.Time{}
+	t.suppressTTFB = false
 }
 
 func (t *RunningStateTracker) Running() bool {
@@ -71,15 +73,21 @@ func (t *RunningStateTracker) Observe(now time.Time, meta sessions.LiveMeta, log
 	}
 
 	if logCancelled {
-		// Explicit cancellation overrides newly-written cancel steps & prior log activity.
+		// Explicit cancellation/abort suppresses TTFB bridging across subsequent ticks
+		// even if conversation_summaries.db lags behind by one poll cycle.
+		t.suppressTTFB = true
+		t.lastStrongActiveAt = time.Time{}
 		stepAdvanced = false
 		logActivity = false
+	} else if stepAdvanced || logActivity {
+		// Genuinely new turn activity clears prior cancel suppression.
+		t.suppressTTFB = false
 	}
 
 	strongActive := meta.Running || meta.HasActiveStep || meta.ActiveChild || stepAdvanced || logActivity
 
 	awaitingModel := false
-	if t.running && !logCancelled &&
+	if t.running && !logCancelled && !t.suppressTTFB &&
 		meta.LastStepStatus == sessions.StepStatusDone &&
 		(meta.LastStepType == sessions.StepTypeToolCall || meta.LastStepType == sessions.StepTypeUserInput) &&
 		!t.lastStrongActiveAt.IsZero() && now.Sub(t.lastStrongActiveAt) < t.ttfbGrace {
@@ -89,7 +97,7 @@ func (t *RunningStateTracker) Observe(now time.Time, meta sessions.LiveMeta, log
 	if strongActive || awaitingModel {
 		t.running = true
 		t.idleSince = time.Time{}
-		if strongActive {
+		if strongActive && !logCancelled && !t.suppressTTFB {
 			t.lastStrongActiveAt = now
 		}
 		return true

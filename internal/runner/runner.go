@@ -84,7 +84,7 @@ var (
 	waitingStartRe = regexp.MustCompile(`(?i)conversation_manager\.go:\d+\]\s+Surfacing\s+(?:ask_question|permission|tool_permission|approval|confirmation|plan)`)
 	waitingEndRe   = regexp.MustCompile(`(?i)(?:AskQuestion response for conversation|Permission response for conversation|Forwarding user message to conversation|Cancelling in-progress response for conversation)`)
 	turnActivityRe = regexp.MustCompile(`(?i)(?:conversation_manager\.go:\d+\]\s+Forwarding user message to conversation|send_user_message_manager\.go:\d+\]\s+Forwarding mid-turn user message immediately to conversation|http_helpers\.go:\d+\]\s+URL:\s+\S+streamGenerateContent)`)
-	turnCancelRe   = regexp.MustCompile(`(?i)Cancelling in-progress response for conversation`)
+	turnCancelRe   = regexp.MustCompile(`(?i)(?:Cancelling in-progress response for conversation|errorreport\.go:\d+\].*agent executor error:)`)
 )
 
 type RunResult struct {
@@ -511,9 +511,8 @@ func RunInteractiveOnce(
 
 	titleSync.Start()
 	defer titleSync.Restore()
-	// Pause OSC 0 writes while child `agy` owns the TTY (unless AGY_PRO_LIVE_TITLE=1):
-	// concurrent writes to the shared PTY slave can be spliced by the kernel into child
-	// CSI/UTF-8 sequences and cause duplicate display / TUI ghosting.
+	// Mark child active so POSIX OSC 0 updates apply TIOCOUTQ backpressure gating
+	// (or pause if AGY_PRO_LIVE_TITLE=0); Windows uses out-of-band SetConsoleTitleW.
 	titleSync.SetChildActive(true)
 
 	cmd := exec.Command(agyBin, agyArgs...)
@@ -562,9 +561,12 @@ func RunInteractiveOnce(
 		verifying       = false
 		lastVerifyAt    time.Time
 		fatalDetectedAt time.Time
-		fatalLine       = ""
-		logWaiting      = false
-		lastCtxPoll     time.Time
+		fatalLine            = ""
+		logWaiting           = false
+		lastCtxPoll          time.Time
+		pendingTurnActivity  = false
+		pendingTurnCancelled = false
+		pendingQuotaLine     = ""
 	)
 
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -573,7 +575,7 @@ func RunInteractiveOnce(
 	var spinTicker *time.Ticker
 	var spinC <-chan time.Time
 	if titleSync.LiveWritesEnabled() {
-		spinTicker = time.NewTicker(120 * time.Millisecond)
+		spinTicker = time.NewTicker(160 * time.Millisecond)
 		spinC = spinTicker.C
 		defer spinTicker.Stop()
 	}
@@ -599,20 +601,36 @@ loop:
 			waitErr = stopChildGraceful(cmd.Process, waitCh, 1500*time.Millisecond)
 			break loop
 		case <-handshakeC:
-			newOff, cID, aEm, _ := ScanLog(logPath, logOffset)
-			logOffset = newOff
-			if cID != "" && cID != convID {
+			ev := ScanLogEvents(logPath, logOffset)
+			logOffset = ev.Offset
+			if ev.WaitingStarted {
+				logWaiting = true
+			} else if ev.WaitingCleared {
+				logWaiting = false
+			}
+			if ev.TurnActivity {
+				pendingTurnActivity = true
+				pendingTurnCancelled = false
+			} else if ev.TurnCancelled {
+				pendingTurnCancelled = true
+				pendingTurnActivity = false
+			}
+			if ev.QuotaLine != "" && (pendingQuotaLine == "" || FatalTurnQuotaRe.MatchString(ev.QuotaLine) || !FatalTurnQuotaRe.MatchString(pendingQuotaLine)) {
+				pendingQuotaLine = ev.QuotaLine
+			}
+			if ev.ConvID != "" && ev.ConvID != convID {
 				if convID != "" {
 					titleSync.OnConversationSwitch()
 					runTracker.Reset()
 				}
-				convID = cID
+				convID = ev.ConvID
+				logWaiting = false
 				if opts.OnConvChange != nil {
 					opts.OnConvChange(convID)
 				}
 			}
-			if aEm != "" {
-				authEmail = aEm
+			if ev.AuthEmail != "" {
+				authEmail = ev.AuthEmail
 			}
 			if authEmail != "" || time.Since(startTime) >= 1500*time.Millisecond {
 				releaseLaunch()
@@ -639,7 +657,22 @@ loop:
 		case <-ticker.C:
 			ev := ScanLogEvents(logPath, logOffset)
 			logOffset = ev.Offset
-			cID, aEm, qLine := ev.ConvID, ev.AuthEmail, ev.QuotaLine
+			turnActivity := ev.TurnActivity
+			turnCancelled := ev.TurnCancelled
+			if !turnActivity && !turnCancelled {
+				turnActivity = pendingTurnActivity
+				turnCancelled = pendingTurnCancelled
+			}
+			pendingTurnActivity = false
+			pendingTurnCancelled = false
+			qLine := ev.QuotaLine
+			if pendingQuotaLine != "" {
+				if qLine == "" || (FatalTurnQuotaRe.MatchString(pendingQuotaLine) && !FatalTurnQuotaRe.MatchString(qLine)) {
+					qLine = pendingQuotaLine
+				}
+				pendingQuotaLine = ""
+			}
+			cID, aEm := ev.ConvID, ev.AuthEmail
 			if ev.WaitingStarted {
 				logWaiting = true
 			} else if ev.WaitingCleared {
@@ -670,7 +703,7 @@ loop:
 			if convID != "" {
 				nowTick := time.Now()
 				if meta, ok := metaReader.Lookup(convID); ok {
-					effRunning := runTracker.Observe(nowTick, meta, ev.TurnActivity, ev.TurnCancelled)
+					effRunning := runTracker.Observe(nowTick, meta, turnActivity, turnCancelled)
 					if !effRunning {
 						logWaiting = false
 					}
@@ -686,11 +719,14 @@ loop:
 					notifier.Observe(titleSync.CurrentTitle(), effRunning, nowTick)
 					notifier.ObserveWaiting(titleSync.CurrentTitle(), waiting, nowTick)
 					awakeGuard.SetActive(effRunning && !waiting)
-				} else if ev.TurnActivity {
+				} else if turnActivity || turnCancelled {
 					// Brand-new conversation whose summary DB row hasn't flushed yet, or transient SQLITE_BUSY:
-					// honor direct per-session log activity without dropping running state.
-					effRunning := runTracker.Observe(nowTick, sessions.LiveMeta{LastStepIdx: -1}, true, false)
-					titleSync.Update("", "", effRunning)
+					// honor direct per-session log signals while preserving any already-known tab title.
+					effRunning := runTracker.Observe(nowTick, sessions.LiveMeta{LastStepIdx: -1}, turnActivity, turnCancelled)
+					if !effRunning {
+						logWaiting = false
+					}
+					titleSync.SetRunning(effRunning)
 					notifier.Observe(titleSync.CurrentTitle(), effRunning, nowTick)
 					awakeGuard.SetActive(effRunning && !logWaiting)
 				}

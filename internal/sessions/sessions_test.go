@@ -275,6 +275,39 @@ func TestMetaReaderDetectsActiveStepsAndSubagentsWhenSummaryClobbered(t *testing
 	if !ok || !m4.Running || !m4.ActiveChild {
 		t.Fatalf("expected active child subagent to keep parent Running=true, got ok=%v meta=%+v", ok, m4)
 	}
+
+	// Orphaned unfinished step from an EARLIER turn (before a newer USER_INPUT boundary)
+	// must NOT pin a completed later turn as Running=true!
+	_, _ = sdb.Exec(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?`, childID)
+	_, _ = cdb.Exec(`
+		UPDATE steps SET status = 2 WHERE idx = 2;
+		INSERT INTO steps VALUES (4, 14, 3), (5, 15, 3);
+	`)
+	m5, ok := mr.Lookup(parentID)
+	if !ok || m5.Running || m5.HasActiveStep || m5.LastStepIdx != 5 {
+		t.Fatalf("orphaned active step from previous turn leaked across USER_INPUT boundary: ok=%v meta=%+v", ok, m5)
+	}
+
+	// Regression: cached title/preview must survive when conversations/<id>.db appears
+	// on a poll where summary DB fails/misses (cacheConvID tracked separately from convDB handle).
+	newID := "cccccccc-0000-4000-8000-000000000003"
+	_, _ = sdb.Exec(`INSERT INTO conversation_summaries VALUES (?, 'New Live Title', 'prev', 0, '2026-12-07 03:00:00+00:00', '[]', 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0)`, newID)
+	m6, ok := mr.Lookup(newID) // conversations/<newID>.db does not exist yet
+	if !ok || m6.Title != "New Live Title" {
+		t.Fatalf("expected cached title on initial lookup, got ok=%v meta=%+v", ok, m6)
+	}
+	// Now conversations/<newID>.db appears while summary DB row is unavailable
+	newConvDB, err := sql.Open("sqlite", filepath.Join(convsDir, newID+".db"))
+	if err != nil {
+		t.Fatalf("open new conv db failed: %v", err)
+	}
+	defer newConvDB.Close()
+	_, _ = newConvDB.Exec(`CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL); INSERT INTO steps VALUES (0, 132, 2);`)
+	_, _ = sdb.Exec(`DELETE FROM conversation_summaries WHERE conversation_id = ?`, newID)
+	m7, ok := mr.Lookup(newID)
+	if !ok || !m7.Running || m7.Title != "New Live Title" {
+		t.Fatalf("expected cached title preserved on summary miss when convDB appears, got ok=%v meta=%+v", ok, m7)
+	}
 }
 
 func TestCountCompactsAndCacheInvalidation(t *testing.T) {

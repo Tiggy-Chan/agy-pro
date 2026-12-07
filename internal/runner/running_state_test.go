@@ -122,6 +122,45 @@ func TestRunningStateTrackerNoFalsePositiveOnResumedIdleAndPromptCancel(t *testi
 	}, false, true) {
 		t.Fatalf("expected explicit log cancel to settle to IDLE immediately")
 	}
+
+	// Regression: cancel line arrives 1 tick BEFORE summary DB flushes from RUNNING -> IDLE
+	// while LastStep is USER_INPUT/DONE. Must NOT hold TTFB grace for 45s after DB flushes!
+	tr2 := NewRunningStateTracker()
+	if !tr2.Observe(t0, sessions.LiveMeta{
+		Running:        true,
+		HasActiveStep:  false,
+		LastStepIdx:    10,
+		LastStepType:   sessions.StepTypeUserInput,
+		LastStepStatus: sessions.StepStatusDone,
+	}, true, false) {
+		t.Fatalf("expected initial turn start to be Running")
+	}
+	// Tick T+1s: cancel logged while summary DB still lags with Running=true.
+	_ = tr2.Observe(t0.Add(time.Second), sessions.LiveMeta{
+		Running:        true,
+		HasActiveStep:  false,
+		LastStepIdx:    10,
+		LastStepType:   sessions.StepTypeUserInput,
+		LastStepStatus: sessions.StepStatusDone,
+	}, false, true)
+	// Tick T+1.35s & T+3.5s: summary DB flushes to IDLE (logCancelled is now false); must settle
+	// within idleDebounce (2s), NOT stay pinned for 45s DefaultTTFBGrace!
+	_ = tr2.Observe(t0.Add(1350*time.Millisecond), sessions.LiveMeta{
+		Running:        false,
+		HasActiveStep:  false,
+		LastStepIdx:    10,
+		LastStepType:   sessions.StepTypeUserInput,
+		LastStepStatus: sessions.StepStatusDone,
+	}, false, false)
+	if tr2.Observe(t0.Add(3500*time.Millisecond), sessions.LiveMeta{
+		Running:        false,
+		HasActiveStep:  false,
+		LastStepIdx:    10,
+		LastStepType:   sessions.StepTypeUserInput,
+		LastStepStatus: sessions.StepStatusDone,
+	}, false, false) {
+		t.Fatalf("lagged cancel must not trigger 45s TTFB grace after summary DB flushes to IDLE")
+	}
 }
 
 func TestScanLogEventsDetectsTurnActivityAndCancel(t *testing.T) {

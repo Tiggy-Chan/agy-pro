@@ -216,17 +216,30 @@ func (s *stderrSpinner) checkTTY() bool {
 	return term.IsTerminal(int(os.Stderr.Fd()))
 }
 
+func sanitizeProgressMsg(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func (s *stderrSpinner) columns() int {
-	cols := 80
 	if s.cols != nil {
-		cols = s.cols()
-	} else {
-		cols = TerminalColumns(80)
+		return s.cols()
 	}
-	if cols < 10 {
-		cols = 80
+	if w, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 {
+		return w
 	}
-	return cols
+	return TerminalColumns(80)
 }
 
 func (s *stderrSpinner) tickInterval() time.Duration {
@@ -239,7 +252,16 @@ func (s *stderrSpinner) tickInterval() time.Duration {
 func (s *stderrSpinner) renderLocked() {
 	glyph := progressSpinnerFrames[s.frame%len(progressSpinnerFrames)]
 	cols := s.columns()
-	_, _ = io.WriteString(s.writer(), "\r\x1b[2K"+SHeadDim.Render(glyph+" ")+SDim.Render(Truncate(s.msg, cols-4)))
+	if cols <= 0 {
+		cols = 80
+	}
+	cleanMsg := sanitizeProgressMsg(s.msg)
+	maxMsgW := cols - 4
+	if maxMsgW <= 0 {
+		_, _ = io.WriteString(s.writer(), "\r\x1b[2K"+SHeadDim.Render(glyph))
+		return
+	}
+	_, _ = io.WriteString(s.writer(), "\r\x1b[2K"+SHeadDim.Render(glyph+" ")+SDim.Render(Truncate(cleanMsg, maxMsgW)))
 }
 
 func (s *stderrSpinner) loop(stopCh, doneCh chan struct{}, iv time.Duration) {

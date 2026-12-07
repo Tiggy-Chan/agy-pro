@@ -88,3 +88,33 @@ func TestStderrSpinnerNonTTYPrintsUniqueLines(t *testing.T) {
 		t.Fatalf("non-TTY output mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 }
+
+func TestStderrSpinnerSanitizesNewlinesAndNarrowCols(t *testing.T) {
+	var out syncBuffer
+	sp := &stderrSpinner{
+		w:        &out,
+		isTTY:    func() bool { return true },
+		cols:     func() int { return 40 },
+		interval: 20 * time.Millisecond,
+	}
+	sp.update("line1\nline2\r\x1b[31minjected")
+	sp.clear()
+	rendered := out.String()
+	if strings.Contains(rendered, "\n") {
+		t.Fatalf("spinner must strip newlines from dynamic messages, got %q", rendered)
+	}
+
+	// Ultra-narrow terminal (< 4 cols) must render glyph without panicking or overflowing.
+	var narrow syncBuffer
+	spNarrow := &stderrSpinner{
+		w:        &narrow,
+		isTTY:    func() bool { return true },
+		cols:     func() int { return 3 },
+		interval: 20 * time.Millisecond,
+	}
+	spNarrow.update("very long message")
+	spNarrow.clear()
+	if !strings.Contains(narrow.String(), "⠋") {
+		t.Fatalf("expected glyph-only render on ultra-narrow terminal, got %q", narrow.String())
+	}
+}

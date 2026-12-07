@@ -160,7 +160,7 @@ func TestDownloadAndReplaceResumesViaRangeAndReportsProgress(t *testing.T) {
 			_, _ = w.Write([]byte(goodHash + "  " + asset + "\n"))
 		case "/dl/" + asset:
 			n := attempts.Add(1)
-			w.Header().Set("ETag", `"v0.2.2-test"`)
+			w.Header().Set("ETag", `W/"weak-v0.2.2-test"`)
 			w.Header().Set("Accept-Ranges", "bytes")
 			rng := r.Header.Get("Range")
 			if n == 1 {
@@ -177,6 +177,9 @@ func TestDownloadAndReplaceResumesViaRangeAndReportsProgress(t *testing.T) {
 					}
 				}
 				return
+			}
+			if r.Header.Get("If-Range") != "" {
+				t.Errorf("RFC 9110 forbids weak ETag in If-Range, got %q", r.Header.Get("If-Range"))
 			}
 			expectedRange := fmt.Sprintf("bytes=%d-", cutAt)
 			if rng == expectedRange {
@@ -387,5 +390,21 @@ func TestFetchReleaseAndChecksumsRetryTransientErrors(t *testing.T) {
 	}
 	if apiHits.Load() != 2 || csHits.Load() != 2 {
 		t.Fatalf("expected 2 hits each for API and checksums, got api=%d cs=%d", apiHits.Load(), csHits.Load())
+	}
+
+	// Non-200 checksums.txt error must never include literal ": <nil>"
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv404.Close()
+	_, err = DownloadAndReplace(context.Background(), Options{HTTPClient: srv404.Client(), MaxRetries: 1}, &ReleaseInfo{
+		TagName: "v9.9.9",
+		Assets: []ReleaseAsset{
+			{Name: asset, DownloadURL: srv404.URL + "/bin"},
+			{Name: "checksums.txt", DownloadURL: srv404.URL + "/checksums.txt"},
+		},
+	}, runtime.GOOS, runtime.GOARCH, target)
+	if err == nil || strings.Contains(err.Error(), "<nil>") {
+		t.Fatalf("expected clean HTTP 404 checksums error without '<nil>', got %v", err)
 	}
 }

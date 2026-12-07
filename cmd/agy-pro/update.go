@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
@@ -125,8 +127,10 @@ func cmdUpdate(rest []string) int {
 		}
 	}
 
+	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
 	ui.StderrProgress(i18n.T("update.checking"), false)
-	ctx := context.Background()
 	opts := updater.Options{}
 	rel, err := updater.FetchRelease(ctx, opts, targetTag)
 	ui.StderrProgress("", true)
