@@ -54,7 +54,7 @@
   - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
 - **Antigravity 桌面端 2.0 双核接入（`agy-pro app` + `agy-pro plugin install`）**：
   - **桌面端无感 429 热切启动器（`agy-pro app`）**：复刻零信任库改动临时 CA 环回代理启动 Antigravity 桌面端（仅拦截 Google AI 推理域名，Electron/内置浏览器原样 TCP 透传），内置 Electron 单实例防冲突检测（`--restart`）、切号桌面通知、运行中免重启切号（`agy-pro app switch <账号>`）与 `--install-shortcut` 独立快捷方式。
-  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成账号池与桌面热切控制、Colab GPU 工作台、桌面端+CLI 合并 Token 用量分析与可选后台 `colab-guard` 防忘关机 Sidecar（`--with-sidecar`，空闲零网络请求）。
+  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成账号池与桌面热切控制、Colab GPU 工作台、桌面端+CLI 合并 Token 用量分析与后台 `colab-guard` 防忘关机 Sidecar（空闲零网络请求，可 `--no-sidecar` 关闭）。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
 - **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
   - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。

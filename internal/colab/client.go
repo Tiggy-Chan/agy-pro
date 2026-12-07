@@ -33,11 +33,11 @@ var (
 	// fail fast and reconcile/fallback instead of stalling for 2+ minutes.
 	DefaultAssignAttemptTimeout = 40 * time.Second
 
-	// DefaultProbeMaxWorkers caps concurrent multi-account Colab probes to avoid burst patterns.
-	DefaultProbeMaxWorkers = 2
+	// DefaultProbeMaxWorkers balances fast interactive Colab status checks with bounded concurrency.
+	DefaultProbeMaxWorkers = 4
 
-	// ProbeJitterMax adds mild randomized spacing between multi-account Colab probes (0 disables in tests).
-	ProbeJitterMax = 450 * time.Millisecond
+	// ProbeJitterMax optionally adds randomized spacing between multi-account Colab probes (0 by default).
+	ProbeJitterMax = time.Duration(0)
 )
 
 // AssignOptions tunes retries, per-attempt deadlines, and live progress reporting for allocation.

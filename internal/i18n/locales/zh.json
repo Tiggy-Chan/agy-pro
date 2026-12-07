@@ -472,7 +472,7 @@
   "app.status_managed": "桌面端无感热切运行中 · 当前主号 %s（已切号 %d 次 · 代理 %s）",
   "app.shortcut_installed": "已创建独立桌面启动快捷方式: %s",
 
-  "plugin.usage": "用法: agy-pro plugin <install [--dir <目录>] [--with-sidecar] | status [--json] | uninstall>",
+  "plugin.usage": "用法: agy-pro plugin <install [--dir <目录>] [--no-sidecar] | status [--json] | uninstall>",
   "plugin.unknown_subcmd": "未知的 plugin 子命令: %s",
   "plugin.installed": "已安装 agy-pro Antigravity 插件与 MCP App 工作台至 %s（v%s）",
   "plugin.validated": "已通过官方 `agy plugin validate` 规范校验",

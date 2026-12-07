@@ -30,11 +30,12 @@ import (
 var (
 	DirectQuotaEndpoint = ""
 
-	// DefaultProbeMaxWorkers caps concurrent multi-account CLI probes to avoid burst correlation.
-	DefaultProbeMaxWorkers = 2
+	// DefaultProbeMaxWorkers balances fast manual refreshes with bounded parallelism
+	// (each probe runs the official unmodified `agy --print /usage` binary).
+	DefaultProbeMaxWorkers = 6
 
-	// ProbeJitterMax adds mild randomized spacing between multi-account probes (0 disables in tests).
-	ProbeJitterMax = 450 * time.Millisecond
+	// ProbeJitterMax optionally adds randomized spacing between multi-account probes (0 by default).
+	ProbeJitterMax = time.Duration(0)
 
 	// DirectHTTPClient reuses HTTP/2 TLS connections across concurrent account probes and honors
 	// standard proxy environment variables (HTTPS_PROXY / HTTP_PROXY / NO_PROXY).
