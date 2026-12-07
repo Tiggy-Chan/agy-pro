@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +32,12 @@ var (
 	// DefaultAssignAttemptTimeout bounds each POST /tun/m/assign attempt so busy GPU pools
 	// fail fast and reconcile/fallback instead of stalling for 2+ minutes.
 	DefaultAssignAttemptTimeout = 40 * time.Second
+
+	// DefaultProbeMaxWorkers caps concurrent multi-account Colab probes to avoid burst patterns.
+	DefaultProbeMaxWorkers = 2
+
+	// ProbeJitterMax adds mild randomized spacing between multi-account Colab probes (0 disables in tests).
+	ProbeJitterMax = 450 * time.Millisecond
 )
 
 // AssignOptions tunes retries, per-attempt deadlines, and live progress reporting for allocation.
@@ -727,6 +735,37 @@ func (c *Client) ProbeAccount(
 	return st
 }
 
+// ActiveWatchEmails returns only the accounts in order that have locally tracked active
+// Colab sessions or cached snapshots indicating active burn, ensuring background guards
+// make zero network requests when no VMs are running.
+func ActiveWatchEmails(store *Store, order []string) []string {
+	if store == nil || len(order) == 0 {
+		return nil
+	}
+	activeSet := make(map[string]bool)
+	for _, rec := range store.ListSessionsSorted("") {
+		if rec != nil && strings.TrimSpace(rec.Email) != "" {
+			activeSet[strings.ToLower(strings.TrimSpace(rec.Email))] = true
+		}
+	}
+	ps := store.LoadState()
+	for email, snap := range ps.Snapshots {
+		if snap != nil && (snap.ActiveCount() > 0 || snap.BurnRate() > 0.001) {
+			activeSet[strings.ToLower(strings.TrimSpace(email))] = true
+		}
+	}
+	if len(activeSet) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(activeSet))
+	for _, e := range order {
+		if activeSet[strings.ToLower(strings.TrimSpace(e))] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // ProbeAll probes all given emails concurrently (bounded by maxWorkers) and invokes onProgress after each.
 func (c *Client) ProbeAll(
 	ctx context.Context,
@@ -737,7 +776,7 @@ func (c *Client) ProbeAll(
 	onProgress func(done, total int, email string, st *AccountStatus),
 ) map[string]*AccountStatus {
 	if maxWorkers <= 0 {
-		maxWorkers = 6
+		maxWorkers = DefaultProbeMaxWorkers
 	}
 	if maxWorkers > len(emails) {
 		maxWorkers = len(emails)
@@ -753,6 +792,8 @@ func (c *Client) ProbeAll(
 	}
 	close(jobs)
 
+	var started atomic.Int32
+	jitterMax := ProbeJitterMax
 	var mu sync.Mutex
 	doneCount := 0
 	var wg sync.WaitGroup
@@ -761,6 +802,19 @@ func (c *Client) ProbeAll(
 		go func() {
 			defer wg.Done()
 			for e := range jobs {
+				if len(emails) > 1 && jitterMax > 0 && started.Add(1) > 1 {
+					minDelay := jitterMax / 3
+					span := jitterMax - minDelay
+					delay := minDelay
+					if span > 0 {
+						delay += time.Duration(rand.Int64N(int64(span)))
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(delay):
+					}
+				}
 				pCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				res := c.ProbeAccount(pCtx, e, tokFn, store)
 				cancel()

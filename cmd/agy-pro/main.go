@@ -475,7 +475,7 @@ func cmdStatus(v *vault.Vault, args []string) int {
 		}
 
 		ui.StderrProgress(i18n.T("status.probing_start", len(targets)), false)
-		fresh := quota.RefreshAll(targets, agyBin, 8, 35*time.Second, func(done, total int, email string, q *vault.Quota) {
+		fresh := quota.RefreshAll(targets, agyBin, quota.DefaultProbeMaxWorkers, 35*time.Second, func(done, total int, email string, q *vault.Quota) {
 			tag := "ok"
 			if q.Error != "" {
 				tag = q.Error

@@ -175,7 +175,7 @@ func (c *Client) SyncAllAccounts(
 	tokFn TokenProvider,
 	store *Store,
 ) ([]*SessionRecord, map[string]*AccountStatus) {
-	statuses := c.ProbeAll(ctx, emails, tokFn, store, 6, nil)
+	statuses := c.ProbeAll(ctx, emails, tokFn, store, DefaultProbeMaxWorkers, nil)
 	if store == nil {
 		return nil, statuses
 	}

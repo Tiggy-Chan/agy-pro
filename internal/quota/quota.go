@@ -8,26 +8,33 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
-// DirectQuotaEndpoint is disabled by default: Google migrated live Gemini 5h/7d quota
-// accounting away from aicode.googleapis.com/.../FetchQuotaStatus (which now returns a
-// stale 100% remaining / 0% used placeholder for all accounts). Probing via detached
-// official `agy --print /usage` guarantees 100% parity with upstream quota accounting
-// and silently refreshes OAuth tokens when needed.
-// Exported so unit tests (or a verified future endpoint) can enable direct gRPC probing.
+// DirectQuotaEndpoint is intentionally disabled by default: calling Google's internal
+// v1internal/aicode endpoints directly with extracted Antigravity OAuth tokens outside the
+// official binary violates Antigravity ToS and risks product suspension. Probing via detached
+// official `agy --print /usage` guarantees 100% upstream parity, official client fingerprints,
+// and automatic OAuth token renewal.
 var (
 	DirectQuotaEndpoint = ""
+
+	// DefaultProbeMaxWorkers caps concurrent multi-account CLI probes to avoid burst correlation.
+	DefaultProbeMaxWorkers = 2
+
+	// ProbeJitterMax adds mild randomized spacing between multi-account probes (0 disables in tests).
+	ProbeJitterMax = 450 * time.Millisecond
 
 	// DirectHTTPClient reuses HTTP/2 TLS connections across concurrent account probes and honors
 	// standard proxy environment variables (HTTPS_PROXY / HTTP_PROXY / NO_PROXY).
@@ -470,8 +477,8 @@ func RefreshAll(
 	if len(accounts) == 0 {
 		return results
 	}
-	if maxWorkers < 1 {
-		maxWorkers = 1
+	if maxWorkers <= 0 {
+		maxWorkers = DefaultProbeMaxWorkers
 	}
 	if maxWorkers > len(accounts) {
 		maxWorkers = len(accounts)
@@ -484,12 +491,23 @@ func RefreshAll(
 	jobs := make(chan *vault.Account, len(accounts))
 	resCh := make(chan jobResult, len(accounts))
 
+	var started atomic.Int32
+	jitterMax := ProbeJitterMax
 	var wg sync.WaitGroup
 	for i := 0; i < maxWorkers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for acct := range jobs {
+				if len(accounts) > 1 && jitterMax > 0 && started.Add(1) > 1 {
+					minDelay := jitterMax / 3
+					span := jitterMax - minDelay
+					delay := minDelay
+					if span > 0 {
+						delay += time.Duration(rand.Int64N(int64(span)))
+					}
+					time.Sleep(delay)
+				}
 				q := ProbeAccount(acct, agyBin, timeout)
 				resCh <- jobResult{email: acct.Email, q: q}
 			}

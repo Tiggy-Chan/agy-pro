@@ -36,7 +36,7 @@ func refreshColabCmd(v *vault.Vault, agyBin string, order []string, manual bool)
 		tokProv := colab.NewVaultTokenProvider(v, agyBin)
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		res := client.ProbeAll(ctx, emails, tokProv.Token, store, 6, nil)
+		res := client.ProbeAll(ctx, emails, tokProv.Token, store, colab.DefaultProbeMaxWorkers, nil)
 		return colabLoadedMsg{statuses: res, manual: manual}
 	}
 }
@@ -54,7 +54,7 @@ func stopColabCmd(v *vault.Vault, agyBin string, targets []string, label string)
 		totalStopped := 0
 		totalBurn := 0.0
 		var firstErr error
-		sem := make(chan struct{}, 6)
+		sem := make(chan struct{}, colab.DefaultProbeMaxWorkers)
 		var wg sync.WaitGroup
 		for _, email := range list {
 			wg.Add(1)

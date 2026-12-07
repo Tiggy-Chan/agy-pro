@@ -19,6 +19,8 @@ type TokenProvider interface {
 	MaxAttempts() int
 }
 
+var probeAccountCLIFn = quota.ProbeAccountCLI
+
 // VaultTokenProvider manages live multi-account OAuth tokens backed by *vault.Vault.
 type VaultTokenProvider struct {
 	vault      *vault.Vault
@@ -27,12 +29,13 @@ type VaultTokenProvider struct {
 	autoSwitch bool
 	onSwitch   func(oldEmail, newEmail, reason string)
 
-	mu            sync.Mutex
-	currentEmail  string
-	accounts      map[string]*vault.Account
-	order         []string
-	cachedTokens  map[string]cachedTok
-	lastRefreshAt map[string]time.Time
+	mu              sync.Mutex
+	currentEmail    string
+	accounts        map[string]*vault.Account
+	order           []string
+	cachedTokens    map[string]cachedTok
+	lastRefreshAt   map[string]time.Time
+	refreshInFlight map[string]chan struct{}
 }
 
 type cachedTok struct {
@@ -60,8 +63,9 @@ func NewVaultTokenProvider(
 		currentEmail:  initialEmail,
 		accounts:      accounts,
 		order:         order,
-		cachedTokens:  make(map[string]cachedTok),
-		lastRefreshAt: make(map[string]time.Time),
+		cachedTokens:    make(map[string]cachedTok),
+		lastRefreshAt:   make(map[string]time.Time),
+		refreshInFlight: make(map[string]chan struct{}),
 	}
 	p.prewarmNextStandbyAsync(initialEmail)
 	return p
@@ -269,8 +273,40 @@ func (p *VaultTokenProvider) ensureFreshToken(acct *vault.Account, forceRefresh 
 		}
 	}
 
-	// Rate-limit forced CLI refreshes to at most once every 15s per account
+	// Singleflight coalescing per account: if multiple concurrent RPCs hit HTTP 401 at once,
+	// only one official CLI refresh runs while peers wait for the brand-new token instead of
+	// replaying the expired token in a 401 burst.
 	p.mu.Lock()
+	if p.refreshInFlight == nil {
+		p.refreshInFlight = make(map[string]chan struct{})
+	}
+	if waitCh, busy := p.refreshInFlight[acct.Email]; busy {
+		p.mu.Unlock()
+		<-waitCh
+		p.mu.Lock()
+		ct := p.cachedTokens[acct.Email]
+		p.mu.Unlock()
+		if ct.token != "" {
+			return ct.token, nil
+		}
+		if tok, exp := readBestTokenFromDisk(acct); tok != "" {
+			p.mu.Lock()
+			p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
+			p.mu.Unlock()
+			return tok, nil
+		}
+		return "", errors.New("no fresh access_token available after coalesced refresh")
+	}
+
+	// If another process or native agy already wrote a newer, distinct token to disk, adopt it without spawning CLI.
+	prevTok := p.cachedTokens[acct.Email].token
+	if tok, exp := readBestTokenFromDisk(acct); tok != "" && tok != prevTok && (exp == 0 || exp > now+30) {
+		p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
+		p.mu.Unlock()
+		return tok, nil
+	}
+
+	// Rate-limit completed CLI refreshes to at most once every 15s per account
 	if time.Since(p.lastRefreshAt[acct.Email]) < 15*time.Second {
 		ct := p.cachedTokens[acct.Email]
 		p.mu.Unlock()
@@ -279,18 +315,30 @@ func (p *VaultTokenProvider) ensureFreshToken(acct *vault.Account, forceRefresh 
 		}
 		return "", errors.New("token refresh throttled")
 	}
-	p.lastRefreshAt[acct.Email] = time.Now()
+
+	waitCh := make(chan struct{})
+	p.refreshInFlight[acct.Email] = waitCh
 	p.mu.Unlock()
 
+	defer func() {
+		p.mu.Lock()
+		delete(p.refreshInFlight, acct.Email)
+		close(waitCh)
+		p.mu.Unlock()
+	}()
+
 	// Trigger official silent OAuth refresh via detached `agy --print /usage` in isolated acct.HomeDir
-	_ = quota.ProbeAccountCLI(acct, p.agyBin, 25*time.Second)
+	_ = probeAccountCLIFn(acct, p.agyBin, 25*time.Second)
 	tok, exp := readBestTokenFromDisk(acct)
+	p.mu.Lock()
+	p.lastRefreshAt[acct.Email] = time.Now()
+	if tok != "" {
+		p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
+	}
+	p.mu.Unlock()
 	if tok == "" {
 		return "", errors.New("no fresh access_token available after refresh")
 	}
-	p.mu.Lock()
-	p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
-	p.mu.Unlock()
 	return tok, nil
 }
 

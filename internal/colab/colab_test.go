@@ -592,3 +592,32 @@ func TestReviewFixesSecurityConcurrencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("ObserveBalance clobbered manual billing day: %+v", bManual)
 	}
 }
+
+func TestActiveWatchEmailsZeroWhenIdleAndScopedWhenActive(t *testing.T) {
+	store := NewStore(t.TempDir())
+	order := []string{"a@gmail.com", "b@gmail.com", "c@gmail.com"}
+
+	// Idle state (no local sessions, no burning snapshots) MUST return empty -> zero network calls!
+	if got := ActiveWatchEmails(store, order); len(got) != 0 {
+		t.Fatalf("expected 0 watch targets when idle, got %v", got)
+	}
+
+	// Track one active session on b@gmail.com -> only b@gmail.com should be polled
+	if err := store.PutSession(&SessionRecord{Name: "l4-1", Email: "b@gmail.com", Endpoint: "ep-1"}); err != nil {
+		t.Fatalf("PutSession: %v", err)
+	}
+	got := ActiveWatchEmails(store, order)
+	if len(got) != 1 || got[0] != "b@gmail.com" {
+		t.Fatalf("expected only [b@gmail.com], got %v", got)
+	}
+
+	// Cached burning snapshot on c@gmail.com adds c@gmail.com while still skipping idle a@gmail.com
+	_ = store.UpdateState(func(ps *PersistedState) {
+		ps.Snapshots["a@gmail.com"] = &AccountStatus{Email: "a@gmail.com", CCU: &CCUInfo{CurrentBalance: 100, ConsumptionRateHourly: 0}}
+		ps.Snapshots["c@gmail.com"] = &AccountStatus{Email: "c@gmail.com", CCU: &CCUInfo{CurrentBalance: 100, ConsumptionRateHourly: 1.54}}
+	})
+	got2 := ActiveWatchEmails(store, order)
+	if len(got2) != 2 || got2[0] != "b@gmail.com" || got2[1] != "c@gmail.com" {
+		t.Fatalf("expected [b@gmail.com c@gmail.com], got %v", got2)
+	}
+}

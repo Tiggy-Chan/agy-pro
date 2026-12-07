@@ -115,7 +115,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	if opts.WithSidecar {
 		sidecar := map[string]any{
 			"display_name":   "Colab Burn-Rate Guard",
-			"description":    "Periodically checks all agy-pro vault accounts for active Google Colab VMs burning compute units and dispatches desktop alerts.",
+			"description":    "Periodically checks locally tracked active Google Colab VMs for compute unit burn and dispatches desktop alerts (makes zero network requests when no VM is active).",
 			"command":        binPath,
 			"args":           []string{"colab", "watch", "--interval", "5m"},
 			"restart_policy": "on-failure",

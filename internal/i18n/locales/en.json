@@ -472,7 +472,7 @@
   "app.status_managed": "Desktop Hot-Swap ACTIVE · serving %s (%d swaps · proxy %s)",
   "app.shortcut_installed": "Installed Desktop launcher shortcut at %s",
 
-  "plugin.usage": "Usage: agy-pro plugin <install [--dir <path>] [--no-sidecar] | status [--json] | uninstall>",
+  "plugin.usage": "Usage: agy-pro plugin <install [--dir <path>] [--with-sidecar] | status [--json] | uninstall>",
   "plugin.unknown_subcmd": "unknown plugin subcommand: %s",
   "plugin.installed": "Installed agy-pro Antigravity Plugin + MCP App to %s (v%s)",
   "plugin.validated": "Verified cleanly with official `agy plugin validate`",

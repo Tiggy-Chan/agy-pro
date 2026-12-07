@@ -164,7 +164,7 @@ func cmdColabStatus(v *vault.Vault, args []string) int {
 		if !asJSON {
 			ui.StderrProgress(i18n.T("colab.status.probing", len(targets)), false)
 		}
-		statuses = client.ProbeAll(ctx, targets, tokProv.Token, store, 6, func(done, total int, email string, st *colab.AccountStatus) {
+		statuses = client.ProbeAll(ctx, targets, tokProv.Token, store, colab.DefaultProbeMaxWorkers, func(done, total int, email string, st *colab.AccountStatus) {
 			if asJSON {
 				return
 			}
@@ -393,7 +393,7 @@ func printStatusColabSummary(v *vault.Vault, order []string, active string, mask
 		ctx, stopSig := signal.NotifyContext(context.Background(), colab.CleanupSignals()...)
 		defer stopSig()
 		ui.StderrProgress(i18n.T("colab.status.probing", len(order)), false)
-		statuses = client.ProbeAll(ctx, order, tokProv.Token, store, 6, nil)
+		statuses = client.ProbeAll(ctx, order, tokProv.Token, store, colab.DefaultProbeMaxWorkers, nil)
 		ui.StderrProgress("", true)
 		renderColabStatusCard(order, active, statuses, store, masked)
 		return
@@ -438,7 +438,27 @@ func resolveColabTargetAccount(
 		}
 		return matched, candidates, nil
 	}
-	statuses := client.ProbeAll(ctx, order, tokProv.Token, store, 6, nil)
+	// Active-account-first: probe only the active account first to avoid scanning every account in the vault
+	// when the active account already has paid CU & entitlement for the requested accelerator.
+	statuses := map[string]*colab.AccountStatus{}
+	if active != "" {
+		st := client.ProbeAccount(ctx, active, tokProv.Token, store)
+		statuses[active] = st
+		if chosen, filtered, _ := colab.PickAccountForCandidates([]string{active}, active, statuses, candidates); chosen != "" {
+			return chosen, filtered, nil
+		}
+	}
+	var others []string
+	for _, e := range order {
+		if e != active {
+			others = append(others, e)
+		}
+	}
+	if len(others) > 0 {
+		for k, v := range client.ProbeAll(ctx, others, tokProv.Token, store, colab.DefaultProbeMaxWorkers, nil) {
+			statuses[k] = v
+		}
+	}
 	chosen, filtered, note := colab.PickAccountForCandidates(order, active, statuses, candidates)
 	if chosen == "" {
 		return "", nil, fmt.Errorf("%s", note)
@@ -1641,14 +1661,17 @@ func cmdColabRates() int {
 func cmdColabWatch(v *vault.Vault, args []string) int {
 	interval := 5 * time.Minute
 	once := false
+	allAccounts := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("Usage: agy-pro colab watch [--interval 5m] [--once]")
+			fmt.Println("Usage: agy-pro colab watch [--interval 5m] [--once] [--all-accounts]")
 			return 0
 		case a == "--once":
 			once = true
+		case a == "--all-accounts":
+			allAccounts = true
 		case a == "--interval" && i+1 < len(args):
 			d, err := time.ParseDuration(args[i+1])
 			if err != nil || d < 30*time.Second {
@@ -1664,6 +1687,9 @@ func cmdColabWatch(v *vault.Vault, args []string) int {
 				return 2
 			}
 			interval = d
+		default:
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
+			return 2
 		}
 	}
 
@@ -1677,13 +1703,22 @@ func cmdColabWatch(v *vault.Vault, args []string) int {
 		if len(order) == 0 {
 			return
 		}
+		targets := order
+		if !allAccounts {
+			// Default safe mode: only probe accounts that locally have active sessions or cached burn.
+			// Makes ZERO network requests when no Colab VM is active!
+			targets = colab.ActiveWatchEmails(store, order)
+			if len(targets) == 0 {
+				return
+			}
+		}
 		pCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
-		statuses := client.ProbeAll(pCtx, order, tokProv.Token, store, 6, nil)
+		statuses := client.ProbeAll(pCtx, targets, tokProv.Token, store, colab.DefaultProbeMaxWorkers, nil)
 		cancel()
 		activeVMs := 0
 		totalBurn := 0.0
 		var burningAccts []string
-		for _, e := range order {
+		for _, e := range targets {
 			st := statuses[e]
 			if st == nil || st.CCU == nil {
 				continue

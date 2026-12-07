@@ -36,7 +36,7 @@ func cmdPlugin(args []string) int {
 
 func cmdPluginInstall(args []string) int {
 	var dir, binPath string
-	withSidecar := true
+	withSidecar := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {

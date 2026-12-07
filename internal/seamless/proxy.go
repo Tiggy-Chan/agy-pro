@@ -52,7 +52,10 @@ type Proxy struct {
 	mitmListener   *chanListener
 	mitmServer     *http.Server
 	upstreamTr     *http.Transport
+	upstreamTLS    *tls.Config
 	upstreamProxy  func(*http.Request) (*url.URL, error)
+	trMu           sync.Mutex
+	upstreamByAcc  map[string]*http.Transport
 	provider       TokenProvider
 	interceptHosts map[string]bool
 
@@ -109,17 +112,7 @@ func Start(opts Options) (*Proxy, error) {
 		upstreamProxyFn = snapshotEnvProxy()
 	}
 
-	upTr := &http.Transport{
-		Proxy:                 upstreamProxyFn,
-		ForceAttemptHTTP2:     true,
-		DisableCompression:    true,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   16,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 0,
-		TLSClientConfig:       opts.UpstreamTLS,
-	}
+	upTr := newUpstreamTransport(upstreamProxyFn, opts.UpstreamTLS)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -141,7 +134,9 @@ func Start(opts Options) (*Proxy, error) {
 		listener:       ln,
 		mitmListener:   mitmLn,
 		upstreamTr:     upTr,
+		upstreamTLS:    opts.UpstreamTLS,
 		upstreamProxy:  upstreamProxyFn,
+		upstreamByAcc:  make(map[string]*http.Transport),
 		provider:       opts.Provider,
 		interceptHosts: hosts,
 		logFile:        logF,
@@ -273,6 +268,14 @@ func (p *Proxy) Close() {
 		_ = p.mitmListener.Close()
 		_ = p.listener.Close()
 		p.upstreamTr.CloseIdleConnections()
+		p.trMu.Lock()
+		for email, tr := range p.upstreamByAcc {
+			if tr != nil {
+				tr.CloseIdleConnections()
+			}
+			delete(p.upstreamByAcc, email)
+		}
+		p.trMu.Unlock()
 		p.logMu.Lock()
 		if p.logFile != nil {
 			_ = p.logFile.Close()
@@ -527,7 +530,17 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		resp, br, err := p.sendUpstream(r, bodyBytes, true, token)
+		reqBody := bodyBytes
+		isJSON := strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && len(bodyBytes) > 0
+		if isJSON {
+			if cachedProj := p.getAccountProject(email); cachedProj != "" {
+				if rewritten, changed := rewriteJSONProject(bodyBytes, cachedProj); changed {
+					reqBody = rewritten
+				}
+			}
+		}
+
+		resp, br, err := p.sendUpstream(r, email, reqBody, true, token)
 		if err != nil {
 			lastErr = err
 			break
@@ -548,13 +561,15 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		p.logf("RPC %s%s acct=%s http=%d grpc=%q bodyEmpty=%v msg=%q err=%q",
 			r.Host, r.URL.Path, email, resp.StatusCode, grpcStatus, bodyEmpty, truncStr(grpcMsg, 120), truncStr(errSnippet, 240))
 
-		// Case 1: Expired access token (HTTP 401 or gRPC 16 UNAUTHENTICATED) -> refresh same account once
+		// Case 1: Expired access token (HTTP 401 or gRPC 16 UNAUTHENTICATED) -> refresh same account once.
+		// Never replay the exact same rejected token to avoid 401 bursts.
 		if isAuthExpired(resp.StatusCode, grpcStatus, bodyEmpty) && !refreshedEmails[email] {
 			refreshedEmails[email] = true
-			_ = resp.Body.Close()
-			if newTok, ok := p.provider.Refresh(email); ok && newTok != "" {
+			if newTok, ok := p.provider.Refresh(email); ok && newTok != "" && newTok != token {
+				_ = resp.Body.Close()
+				token = newTok
 				p.logf("REFRESH %s -> retrying %s", email, r.URL.Path)
-				resp2, br2, err2 := p.sendUpstream(r, bodyBytes, true, newTok)
+				resp2, br2, err2 := p.sendUpstream(r, email, reqBody, true, newTok)
 				if err2 != nil {
 					lastErr = err2
 					break
@@ -565,16 +580,18 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 				resp, br, bodyEmpty, grpcStatus, grpcMsg = resp2, br2, bodyEmpty2, grpcStatus2, grpcMsg2
 				p.logf("RPC(after refresh) %s%s acct=%s http=%d grpc=%q bodyEmpty=%v msg=%q",
 					r.Host, r.URL.Path, email, resp.StatusCode, grpcStatus, bodyEmpty, truncStr(grpcMsg, 120))
+			} else {
+				p.logf("REFRESH %s yielded unchanged/empty token; skipping duplicate 401 retry on %s", email, r.URL.Path)
 			}
 		}
 
 		// Case 2b: Cross-account project mismatch (HTTP 403 on switched account's request carrying old project ID)
-		if resp.StatusCode == http.StatusForbidden && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && len(bodyBytes) > 0 {
-			if targetProj := p.resolveAccountProject(r.Context(), r.Host, email, token); targetProj != "" {
-				if rewritten, changed := rewriteJSONProject(bodyBytes, targetProj); changed {
+		if resp.StatusCode == http.StatusForbidden && isJSON {
+			if targetProj := p.resolveAccountProject(r.Context(), r.Host, email, token, r.Header); targetProj != "" {
+				if rewritten, changed := rewriteJSONProject(reqBody, targetProj); changed {
 					p.logf("PROJECT REWRITE acct=%s -> project=%s on %s", email, targetProj, r.URL.Path)
 					_ = resp.Body.Close()
-					resp2, br2, err2 := p.sendUpstream(r, rewritten, true, token)
+					resp2, br2, err2 := p.sendUpstream(r, email, rewritten, true, token)
 					if err2 == nil {
 						_, peekErr2 := br2.Peek(1)
 						bodyEmpty2 := errors.Is(peekErr2, io.EOF)
@@ -591,6 +608,7 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 			if attempt+1 < maxAttempts {
 				reason := fmt.Sprintf("http=%d grpc=%s", resp.StatusCode, grpcStatus)
 				if nextEmail, _, switched := p.provider.Failover(email, reason); switched {
+					p.closeAccountTransport(email)
 					p.logf("SEAMLESS SWITCH %s -> %s on %s (%s)", email, nextEmail, r.URL.Path, reason)
 					_ = resp.Body.Close()
 					continue
@@ -625,7 +643,7 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) forwardOnce(w http.ResponseWriter, r *http.Request, bodyBytes []byte, buffered bool, overrideToken string) {
-	resp, br, err := p.sendUpstream(r, bodyBytes, buffered, overrideToken)
+	resp, br, err := p.sendUpstream(r, "", bodyBytes, buffered, overrideToken)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -633,7 +651,56 @@ func (p *Proxy) forwardOnce(w http.ResponseWriter, r *http.Request, bodyBytes []
 	writeStreamingResponse(w, resp, br)
 }
 
-func (p *Proxy) sendUpstream(r *http.Request, bodyBytes []byte, buffered bool, overrideToken string) (*http.Response, *bufio.Reader, error) {
+func newUpstreamTransport(proxyFn func(*http.Request) (*url.URL, error), tlsCfg *tls.Config) *http.Transport {
+	var clonedTLS *tls.Config
+	if tlsCfg != nil {
+		clonedTLS = tlsCfg.Clone()
+	}
+	return &http.Transport{
+		Proxy:                 proxyFn,
+		ForceAttemptHTTP2:     true,
+		DisableCompression:    true,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 0,
+		TLSClientConfig:       clonedTLS,
+	}
+}
+
+// transportFor returns an isolated HTTP/2 + TLS transport pool scoped strictly to one account,
+// preventing distinct Google accounts from ever sharing the same TCP/HTTP2 connection.
+func (p *Proxy) transportFor(email string) *http.Transport {
+	key := strings.ToLower(strings.TrimSpace(email))
+	if key == "" {
+		return p.upstreamTr
+	}
+	p.trMu.Lock()
+	defer p.trMu.Unlock()
+	if tr, ok := p.upstreamByAcc[key]; ok && tr != nil {
+		return tr
+	}
+	tr := newUpstreamTransport(p.upstreamProxy, p.upstreamTLS)
+	p.upstreamByAcc[key] = tr
+	return tr
+}
+
+func (p *Proxy) closeAccountTransport(email string) {
+	key := strings.ToLower(strings.TrimSpace(email))
+	if key == "" {
+		return
+	}
+	p.trMu.Lock()
+	tr := p.upstreamByAcc[key]
+	delete(p.upstreamByAcc, key)
+	p.trMu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (p *Proxy) sendUpstream(r *http.Request, accountEmail string, bodyBytes []byte, buffered bool, overrideToken string) (*http.Response, *bufio.Reader, error) {
 	targetURL := &url.URL{
 		Scheme:   "https",
 		Host:     r.Host,
@@ -666,7 +733,7 @@ func (p *Proxy) sendUpstream(r *http.Request, bodyBytes []byte, buffered bool, o
 		upReq.Header.Set("Authorization", "Bearer "+overrideToken)
 	}
 
-	resp, err := p.upstreamTr.RoundTrip(upReq)
+	resp, err := p.transportFor(accountEmail).RoundTrip(upReq)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -756,13 +823,20 @@ func (p *Proxy) setAccountProject(email, proj string) {
 	p.projMu.Unlock()
 }
 
-func (p *Proxy) resolveAccountProject(ctx context.Context, host, email, token string) string {
+func (p *Proxy) getAccountProject(email string) string {
+	if email == "" {
+		return ""
+	}
 	p.projMu.Lock()
-	if proj := p.projectByAcc[email]; proj != "" {
-		p.projMu.Unlock()
+	proj := p.projectByAcc[email]
+	p.projMu.Unlock()
+	return proj
+}
+
+func (p *Proxy) resolveAccountProject(ctx context.Context, host, email, token string, origHeader http.Header) string {
+	if proj := p.getAccountProject(email); proj != "" {
 		return proj
 	}
-	p.projMu.Unlock()
 
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -770,9 +844,14 @@ func (p *Proxy) resolveAccountProject(ctx context.Context, host, email, token st
 	if err != nil {
 		return ""
 	}
+	for _, hk := range []string{"User-Agent", "X-Goog-Api-Client", "Client-Metadata", "Accept", "Accept-Language"} {
+		if v := origHeader.Get(hk); v != "" {
+			req.Header.Set(hk, v)
+		}
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := p.upstreamTr.RoundTrip(req)
+	resp, err := p.transportFor(email).RoundTrip(req)
 	if err != nil {
 		return ""
 	}

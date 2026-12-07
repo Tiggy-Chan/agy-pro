@@ -3,11 +3,13 @@ package seamless
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -565,5 +567,242 @@ func TestEphemeralCALongSessionLeafRotation(t *testing.T) {
 	}
 	if _, err := x2.Verify(x509.VerifyOptions{DNSName: host, Roots: ca.CertPool(), CurrentTime: now}); err != nil {
 		t.Fatalf("rotated leaf failed verification at +31d: %v", err)
+	}
+}
+
+func TestSeamlessIsolatesTransportPerAccountAndProactivelyRewritesProject(t *testing.T) {
+	var mu sync.Mutex
+	addrByAuth := map[string]string{}
+	var bob403Count atomic.Int32
+	var loadCodeAssistUA, loadCodeAssistClient string
+
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		if _, seen := addrByAuth[auth]; !seen {
+			addrByAuth[auth] = r.RemoteAddr
+		}
+		if strings.Contains(r.URL.Path, "loadCodeAssist") {
+			loadCodeAssistUA = r.Header.Get("User-Agent")
+			loadCodeAssistClient = r.Header.Get("X-Goog-Api-Client")
+		}
+		mu.Unlock()
+
+		if strings.Contains(r.URL.Path, "loadCodeAssist") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-bob-999"}`))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if auth == "Bearer tok-alice" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if auth == "Bearer tok-bob" {
+			if strings.Contains(string(body), "proj-alice-111") {
+				bob403Count.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if strings.Contains(string(body), "proj-bob-999") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok-bob"))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	upURL, _ := url.Parse(upstream.URL)
+	prov := &fakeProvider{
+		accounts: []struct{ email, token string }{
+			{"alice@gmail.com", "tok-alice"},
+			{"bob@gmail.com", "tok-bob"},
+		},
+	}
+	p, err := Start(Options{
+		Provider:       prov,
+		InterceptHosts: []string{upURL.Hostname()},
+		UpstreamTLS:    &tls.Config{InsecureSkipVerify: true},
+		TempDir:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer p.Close()
+
+	pURL, _ := url.Parse(p.ProxyURL())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pURL),
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{RootCAs: p.CA().CertPool()},
+		},
+	}
+
+	send := func() string {
+		req, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:streamGenerateContent",
+			strings.NewReader(`{"project":"proj-alice-111","model":"gemini"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok-alice")
+		req.Header.Set("User-Agent", "antigravity/1.5.25")
+		req.Header.Set("X-Goog-Api-Client", "gl-go/1.26")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do failed: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d (%q)", resp.StatusCode, string(b))
+		}
+		return string(b)
+	}
+
+	// First request fails over alice -> bob, resolves proj-bob-999 once on 403
+	if got := send(); got != "ok-bob" {
+		t.Fatalf("first request got %q", got)
+	}
+	// Second request MUST proactively rewrite project BEFORE sending -> zero additional 403!
+	if got := send(); got != "ok-bob" {
+		t.Fatalf("second request got %q", got)
+	}
+	if bob403Count.Load() != 1 {
+		t.Fatalf("expected proactive project rewrite to prevent repeat 403s (want 1 total, got %d)", bob403Count.Load())
+	}
+	mu.Lock()
+	aliceAddr := addrByAuth["Bearer tok-alice"]
+	bobAddr := addrByAuth["Bearer tok-bob"]
+	ua := loadCodeAssistUA
+	apiClient := loadCodeAssistClient
+	mu.Unlock()
+	if aliceAddr == "" || bobAddr == "" || aliceAddr == bobAddr {
+		t.Fatalf("expected distinct TCP/HTTP2 connections per account, got alice=%q bob=%q", aliceAddr, bobAddr)
+	}
+	if ua != "antigravity/1.5.25" || apiClient != "gl-go/1.26" {
+		t.Fatalf("expected loadCodeAssist to inherit official headers, got UA=%q X-Goog-Api-Client=%q", ua, apiClient)
+	}
+}
+
+type staleRefreshProvider struct {
+	email string
+	token string
+	calls atomic.Int32
+}
+
+func (s *staleRefreshProvider) Current() (string, string, error) { return s.email, s.token, nil }
+func (s *staleRefreshProvider) Refresh(email string) (string, bool) {
+	s.calls.Add(1)
+	return s.token, true // unchanged expired token
+}
+func (s *staleRefreshProvider) Failover(string, string) (string, string, bool) { return "", "", false }
+func (s *staleRefreshProvider) MaxAttempts() int                               { return 1 }
+
+func TestSeamlessSkipsDuplicate401WhenRefreshReturnsSameToken(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("expired"))
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	upURL, _ := url.Parse(upstream.URL)
+	prov := &staleRefreshProvider{email: "alice@gmail.com", token: "expired-tok"}
+	p, err := Start(Options{
+		Provider:       prov,
+		InterceptHosts: []string{upURL.Hostname()},
+		UpstreamTLS:    &tls.Config{InsecureSkipVerify: true},
+		TempDir:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer p.Close()
+
+	pURL, _ := url.Parse(p.ProxyURL())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pURL),
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{RootCAs: p.CA().CertPool()},
+		},
+	}
+	req, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:fetchUserInfo", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer expired-tok")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || string(body) != "expired" {
+		t.Fatalf("expected clean 401 passthrough with intact body, got %d %q", resp.StatusCode, string(body))
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream hit (no duplicate 401 replay), got %d", hits.Load())
+	}
+}
+
+func TestVaultTokenProviderSingleflightCoalescesConcurrentRefreshes(t *testing.T) {
+	tmp := t.TempDir()
+	v := vault.New(tmp)
+	email := "alice@gmail.com"
+	sid := vault.SlotIDForEmail(email)
+	tokPath := filepath.Join(v.AccountsDir, sid, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	writeTok := func(tok string, exp time.Time) {
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": email,
+			"token": map[string]any{
+				"access_token":  tok,
+				"refresh_token": "r-1",
+				"expiry":        exp.UTC().Format(time.RFC3339),
+			},
+		})
+		if err := vault.AtomicWriteFile(tokPath, raw, 0o600); err != nil {
+			t.Fatalf("write token: %v", err)
+		}
+	}
+	writeTok("old-expired", time.Now().Add(-time.Minute))
+
+	origProbe := probeAccountCLIFn
+	var cliCalls atomic.Int32
+	probeAccountCLIFn = func(acct *vault.Account, agyBin string, timeout time.Duration) *vault.Quota {
+		cliCalls.Add(1)
+		time.Sleep(80 * time.Millisecond)
+		writeTok("brand-new-token", time.Now().Add(time.Hour))
+		return &vault.Quota{}
+	}
+	defer func() { probeAccountCLIFn = origProbe }()
+
+	p := NewVaultTokenProvider(v, "fake-agy", email, 0, false, nil)
+	var wg sync.WaitGroup
+	results := make([]string, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tok, ok := p.Refresh(email)
+			if !ok {
+				t.Errorf("goroutine %d Refresh failed", idx)
+				return
+			}
+			results[idx] = tok
+		}(i)
+	}
+	wg.Wait()
+
+	if cliCalls.Load() != 1 {
+		t.Fatalf("expected singleflight to invoke CLI refresh exactly once, got %d", cliCalls.Load())
+	}
+	for i, got := range results {
+		if got != "brand-new-token" {
+			t.Fatalf("goroutine %d got %q, want brand-new-token", i, got)
+		}
 	}
 }

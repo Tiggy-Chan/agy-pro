@@ -241,7 +241,7 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 		for _, e := range order {
 			targets = append(targets, accounts[e])
 		}
-		fresh := quota.RefreshAll(targets, s.agyBin, 6, 35*time.Second, nil)
+		fresh := quota.RefreshAll(targets, s.agyBin, quota.DefaultProbeMaxWorkers, 35*time.Second, nil)
 		_ = s.vault.UpdateState(func(ws *vault.State) {
 			for e, q := range fresh {
 				if q != nil {
@@ -356,7 +356,7 @@ func (s *Server) collectColabSnapshot(ctx context.Context, refresh, mask bool) (
 	var statuses map[string]*colab.AccountStatus
 	if refresh && len(order) > 0 {
 		pCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		statuses = s.colabClient.ProbeAll(pCtx, order, s.colabTokens.Token, s.colabStore, 6, nil)
+		statuses = s.colabClient.ProbeAll(pCtx, order, s.colabTokens.Token, s.colabStore, colab.DefaultProbeMaxWorkers, nil)
 		cancel()
 	} else {
 		statuses = s.colabStore.LoadState().Snapshots
@@ -650,7 +650,25 @@ func (s *Server) resolveColabAccount(ctx context.Context, acctNeedle string, can
 		}
 		return matched, cands, nil
 	}
-	statuses := s.colabClient.ProbeAll(ctx, order, s.colabTokens.Token, s.colabStore, 6, nil)
+	// Active-account-first: probe only active first to avoid sweeping the entire vault on every launch.
+	statuses := map[string]*colab.AccountStatus{}
+	if active != "" {
+		statuses[active] = s.colabClient.ProbeAccount(ctx, active, s.colabTokens.Token, s.colabStore)
+		if chosen, filtered, _ := colab.PickAccountForCandidates([]string{active}, active, statuses, cands); chosen != "" {
+			return chosen, filtered, nil
+		}
+	}
+	var others []string
+	for _, e := range order {
+		if e != active {
+			others = append(others, e)
+		}
+	}
+	if len(others) > 0 {
+		for k, v := range s.colabClient.ProbeAll(ctx, others, s.colabTokens.Token, s.colabStore, colab.DefaultProbeMaxWorkers, nil) {
+			statuses[k] = v
+		}
+	}
 	chosen, filtered, note := colab.PickAccountForCandidates(order, active, statuses, cands)
 	if chosen == "" {
 		return "", nil, fmt.Errorf("%s", note)
