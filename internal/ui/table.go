@@ -2,8 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -179,17 +182,146 @@ func RenderTable(headers []string, rows [][]string, aligns []Align, maxWidth int
 	return b.String()
 }
 
-func StderrProgress(msg string, clear bool) {
-	if !term.IsTerminal(int(os.Stderr.Fd())) {
-		if !clear && msg != "" {
-			fmt.Fprintln(os.Stderr, msg)
+var progressSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+const defaultProgressSpinnerInterval = 85 * time.Millisecond
+
+type stderrSpinner struct {
+	mu         sync.Mutex
+	w          io.Writer
+	isTTY      func() bool
+	cols       func() int
+	interval   time.Duration
+	active     bool
+	msg        string
+	frame      int
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	lastNonTTY string
+}
+
+var defaultStderrSpinner = &stderrSpinner{}
+
+func (s *stderrSpinner) writer() io.Writer {
+	if s.w != nil {
+		return s.w
+	}
+	return os.Stderr
+}
+
+func (s *stderrSpinner) checkTTY() bool {
+	if s.isTTY != nil {
+		return s.isTTY()
+	}
+	return term.IsTerminal(int(os.Stderr.Fd()))
+}
+
+func (s *stderrSpinner) columns() int {
+	cols := 80
+	if s.cols != nil {
+		cols = s.cols()
+	} else {
+		cols = TerminalColumns(80)
+	}
+	if cols < 10 {
+		cols = 80
+	}
+	return cols
+}
+
+func (s *stderrSpinner) tickInterval() time.Duration {
+	if s.interval > 0 {
+		return s.interval
+	}
+	return defaultProgressSpinnerInterval
+}
+
+func (s *stderrSpinner) renderLocked() {
+	glyph := progressSpinnerFrames[s.frame%len(progressSpinnerFrames)]
+	cols := s.columns()
+	_, _ = io.WriteString(s.writer(), "\r\x1b[2K"+SHeadDim.Render(glyph+" ")+SDim.Render(Truncate(s.msg, cols-4)))
+}
+
+func (s *stderrSpinner) loop(stopCh, doneCh chan struct{}, iv time.Duration) {
+	defer close(doneCh)
+	ticker := time.NewTicker(iv)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			if !s.active || s.stopCh != stopCh {
+				s.mu.Unlock()
+				return
+			}
+			s.frame = (s.frame + 1) % len(progressSpinnerFrames)
+			s.renderLocked()
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *stderrSpinner) update(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.checkTTY() {
+		if msg != "" && msg != s.lastNonTTY {
+			_, _ = fmt.Fprintln(s.writer(), msg)
+			s.lastNonTTY = msg
 		}
 		return
 	}
-	if clear {
-		_, _ = os.Stderr.WriteString("\r\x1b[2K")
+	s.msg = msg
+	if !s.active {
+		s.active = true
+		s.frame = 0
+		stopCh := make(chan struct{})
+		doneCh := make(chan struct{})
+		s.stopCh = stopCh
+		s.doneCh = doneCh
+		s.renderLocked()
+		go s.loop(stopCh, doneCh, s.tickInterval())
 		return
 	}
-	cols := TerminalColumns(80)
-	_, _ = os.Stderr.WriteString("\r\x1b[2K" + SHeadDim.Render("⠋ ") + SDim.Render(Truncate(msg, cols-4)))
+	s.renderLocked()
+}
+
+func (s *stderrSpinner) clear() {
+	s.mu.Lock()
+	s.lastNonTTY = ""
+	if !s.checkTTY() {
+		s.mu.Unlock()
+		return
+	}
+	wasActive := s.active
+	stopCh := s.stopCh
+	doneCh := s.doneCh
+	s.active = false
+	s.msg = ""
+	s.stopCh = nil
+	s.doneCh = nil
+	if wasActive && stopCh != nil {
+		close(stopCh)
+	}
+	s.mu.Unlock()
+
+	if wasActive && doneCh != nil {
+		<-doneCh
+	}
+
+	s.mu.Lock()
+	if !s.active {
+		_, _ = io.WriteString(s.writer(), "\r\x1b[2K")
+	}
+	s.mu.Unlock()
+}
+
+func StderrProgress(msg string, clear bool) {
+	if clear {
+		defaultStderrSpinner.clear()
+		return
+	}
+	defaultStderrSpinner.update(msg)
 }

@@ -200,6 +200,83 @@ func TestListReadsTopLevelSessionsReadOnly(t *testing.T) {
 	}
 }
 
+func TestMetaReaderDetectsActiveStepsAndSubagentsWhenSummaryClobbered(t *testing.T) {
+	tmp := t.TempDir()
+	sumDB := filepath.Join(tmp, "conversation_summaries.db")
+	convsDir := filepath.Join(tmp, "conversations")
+	if err := os.MkdirAll(convsDir, 0o700); err != nil {
+		t.Fatalf("mkdir conversations failed: %v", err)
+	}
+
+	parentID := "aaaaaaaa-0000-4000-8000-000000000001"
+	childID := "bbbbbbbb-0000-4000-8000-000000000002"
+
+	sdb, err := sql.Open("sqlite", sumDB)
+	if err != nil {
+		t.Fatalf("open summary db failed: %v", err)
+	}
+	_, err = sdb.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id TEXT PRIMARY KEY,
+			title TEXT, preview TEXT, step_count INTEGER,
+			last_modified_time TEXT, workspace_uris TEXT,
+			status TEXT, not_fully_idle INTEGER DEFAULT 0,
+			parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0
+		);
+		INSERT INTO conversation_summaries VALUES
+			(?, 'Live Work', 'preview', 47, '2026-12-07 02:26:11+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, '', 0),
+			(?, 'Subagent', '', 3, '2026-12-07 02:26:11+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, ?, 1);
+	`, parentID, childID, parentID)
+	if err != nil {
+		t.Fatalf("seed summary db failed: %v", err)
+	}
+
+	// Private conversation DB has an active RUNNING tool step (status=2), while summary DB was clobbered to IDLE.
+	convPath := filepath.Join(convsDir, parentID+".db")
+	cdb, err := sql.Open("sqlite", convPath)
+	if err != nil {
+		t.Fatalf("open conv db failed: %v", err)
+	}
+	_, err = cdb.Exec(`
+		CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 3);
+		INSERT INTO steps VALUES (0, 14, 3), (1, 15, 3), (2, 132, 2);
+	`)
+	if err != nil {
+		t.Fatalf("seed conv db failed: %v", err)
+	}
+
+	mr := OpenMetaReader(sumDB)
+	defer mr.Close()
+	defer sdb.Close()
+	defer cdb.Close()
+
+	m1, ok := mr.Lookup(parentID)
+	if !ok || !m1.Running || !m1.HasActiveStep || m1.LastStepIdx != 2 || m1.LastStepType != StepTypeToolCall || m1.LastStepStatus != StepStatusRunning {
+		t.Fatalf("expected active tool step to override clobbered IDLE summary, got ok=%v meta=%+v", ok, m1)
+	}
+
+	// Tool finishes (status=3) and LLM begins GENERATING (status=8) -> still RUNNING.
+	_, _ = cdb.Exec(`UPDATE steps SET status = 3 WHERE idx = 2; INSERT INTO steps VALUES (3, 15, 8);`)
+	m2, ok := mr.Lookup(parentID)
+	if !ok || !m2.Running || !m2.HasActiveStep || m2.LastStepIdx != 3 || m2.LastStepStatus != StepStatusGenerating {
+		t.Fatalf("expected GENERATING step (status=8) to report Running=true, got ok=%v meta=%+v", ok, m2)
+	}
+
+	// Final planner response finishes (status=3) -> now genuinely IDLE.
+	_, _ = cdb.Exec(`UPDATE steps SET status = 3 WHERE idx = 3;`)
+	m3, ok := mr.Lookup(parentID)
+	if !ok || m3.Running || m3.HasActiveStep || m3.LastStepIdx != 3 || m3.LastStepType != StepTypePlanner {
+		t.Fatalf("expected completed planner step to report Running=false, got ok=%v meta=%+v", ok, m3)
+	}
+
+	// Active child subagent keeps parent Running=true even when parent summary & steps are IDLE.
+	_, _ = sdb.Exec(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_RUNNING' WHERE conversation_id = ?`, childID)
+	m4, ok := mr.Lookup(parentID)
+	if !ok || !m4.Running || !m4.ActiveChild {
+		t.Fatalf("expected active child subagent to keep parent Running=true, got ok=%v meta=%+v", ok, m4)
+	}
+}
+
 func TestCountCompactsAndCacheInvalidation(t *testing.T) {
 	tmp := t.TempDir()
 	sumDB := filepath.Join(tmp, "conversation_summaries.db")

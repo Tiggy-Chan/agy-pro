@@ -86,16 +86,35 @@ func ListOpen(dbPath, presenceDir string) ([]Session, error) {
 			query := fmt.Sprintf(`
 				SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(step_count, 0),
 				       COALESCE(last_modified_time, ''), COALESCE(workspace_uris, ''), COALESCE(status, ''),
-				       COALESCE(nesting_depth, 0), COALESCE(parent_conversation_id, '')
+				       COALESCE(nesting_depth, 0), COALESCE(parent_conversation_id, ''), COALESCE(not_fully_idle, 0)
 				FROM conversation_summaries
 				WHERE conversation_id IN (%s)
 			`, placeholders)
-			if rows, qErr := db.Query(query, args...); qErr == nil {
+			rows, qErr := db.Query(query, args...)
+			hasNotFullyIdle := true
+			if qErr != nil && isMissingColumnErr(qErr) {
+				hasNotFullyIdle = false
+				legacyQuery := fmt.Sprintf(`
+					SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(step_count, 0),
+					       COALESCE(last_modified_time, ''), COALESCE(workspace_uris, ''), COALESCE(status, ''),
+					       COALESCE(nesting_depth, 0), COALESCE(parent_conversation_id, '')
+					FROM conversation_summaries
+					WHERE conversation_id IN (%s)
+				`, placeholders)
+				rows, qErr = db.Query(legacyQuery, args...)
+			}
+			if qErr == nil {
 				defer rows.Close()
 				for rows.Next() {
 					var id, title, preview, modRaw, wsRaw, status, parent string
-					var steps, depth int
-					if scanErr := rows.Scan(&id, &title, &preview, &steps, &modRaw, &wsRaw, &status, &depth, &parent); scanErr != nil {
+					var steps, depth, notFullyIdle int
+					var scanErr error
+					if hasNotFullyIdle {
+						scanErr = rows.Scan(&id, &title, &preview, &steps, &modRaw, &wsRaw, &status, &depth, &parent, &notFullyIdle)
+					} else {
+						scanErr = rows.Scan(&id, &title, &preview, &steps, &modRaw, &wsRaw, &status, &depth, &parent)
+					}
+					if scanErr != nil {
 						continue
 					}
 					if depth > 0 || strings.TrimSpace(parent) != "" {
@@ -112,6 +131,7 @@ func ListOpen(dbPath, presenceDir string) ([]Session, error) {
 						}
 					}
 					up := strings.ToUpper(strings.TrimSpace(status))
+					running := up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY" || strings.Contains(up, "WAITING") || notFullyIdle != 0
 					byID[id] = Session{
 						ID:         id,
 						Title:      tClean,
@@ -119,7 +139,7 @@ func ListOpen(dbPath, presenceDir string) ([]Session, error) {
 						Steps:      steps,
 						ModifiedAt: parseDBTime(modRaw),
 						Workspaces: ParseWorkspaceURIs(wsRaw),
-						Running:    up == "CASCADE_RUN_STATUS_RUNNING" || up == "CASCADE_RUN_STATUS_BUSY",
+						Running:    running,
 						Open:       true,
 					}
 				}
@@ -128,8 +148,16 @@ func ListOpen(dbPath, presenceDir string) ([]Session, error) {
 			for id, s := range byID {
 				if c := subCounts[id]; c > 0 {
 					s.Subagents = c
-					byID[id] = s
 				}
+				// Cross-check private conversations/<id>.db so stale cross-process summary overwrites
+				// cannot mark an actively executing/streaming terminal session as idle.
+				if !s.Running {
+					act := InspectConversationSteps(filepath.Join(convsDirFor(dbPath), id+".db"))
+					if act.HasActiveStep {
+						s.Running = true
+					}
+				}
+				byID[id] = s
 			}
 		}
 	}

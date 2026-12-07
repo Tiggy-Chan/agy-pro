@@ -14,7 +14,41 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/updater"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"golang.org/x/term"
 )
+
+func formatByteSize(n int64) string {
+	const (
+		kb = 1024.0
+		mb = 1024.0 * 1024.0
+	)
+	f := float64(n)
+	switch {
+	case f >= mb:
+		return fmt.Sprintf("%.1f MB", f/mb)
+	case f >= kb:
+		return fmt.Sprintf("%.0f KB", f/kb)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func formatTransferSpeed(bps float64) string {
+	const (
+		kb = 1024.0
+		mb = 1024.0 * 1024.0
+	)
+	switch {
+	case bps >= mb:
+		return fmt.Sprintf("%.1f MB/s", bps/mb)
+	case bps >= kb:
+		return fmt.Sprintf("%.0f KB/s", bps/kb)
+	case bps > 0:
+		return fmt.Sprintf("%.0f B/s", bps)
+	default:
+		return "-- KB/s"
+	}
+}
 
 func runNativeAgyUpdate() int {
 	agyBin := vault.FindAgyBinary()
@@ -125,7 +159,28 @@ func cmdUpdate(rest []string) int {
 		return 0
 	}
 
-	ui.StderrProgress(i18n.T("update.downloading", rel.TagName, runtime.GOOS+"/"+runtime.GOARCH), false)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+	ui.StderrProgress(i18n.T("update.downloading", rel.TagName, plat), false)
+	isStderrTTY := term.IsTerminal(int(os.Stderr.Fd()))
+	opts.OnProgress = func(p updater.DownloadProgress) {
+		if !isStderrTTY {
+			return
+		}
+		var msg string
+		if p.Total > 0 {
+			pct := int(p.Downloaded * 100 / p.Total)
+			if pct > 100 {
+				pct = 100
+			}
+			msg = i18n.T("update.downloading_progress", rel.TagName, plat, formatByteSize(p.Downloaded), formatByteSize(p.Total), pct, formatTransferSpeed(p.BytesPerSec))
+		} else {
+			msg = i18n.T("update.downloading_progress_unknown", rel.TagName, plat, formatByteSize(p.Downloaded), formatTransferSpeed(p.BytesPerSec))
+		}
+		if p.Attempt > 1 {
+			msg += i18n.T("update.retrying_suffix", p.Attempt)
+		}
+		ui.StderrProgress(msg, false)
+	}
 	sha, err := updater.DownloadAndReplace(ctx, opts, rel, runtime.GOOS, runtime.GOARCH, exe)
 	ui.StderrProgress("", true)
 	if err != nil {

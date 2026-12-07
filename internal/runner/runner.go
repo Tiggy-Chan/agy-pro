@@ -83,6 +83,8 @@ var (
 
 	waitingStartRe = regexp.MustCompile(`(?i)conversation_manager\.go:\d+\]\s+Surfacing\s+(?:ask_question|permission|tool_permission|approval|confirmation|plan)`)
 	waitingEndRe   = regexp.MustCompile(`(?i)(?:AskQuestion response for conversation|Permission response for conversation|Forwarding user message to conversation|Cancelling in-progress response for conversation)`)
+	turnActivityRe = regexp.MustCompile(`(?i)(?:conversation_manager\.go:\d+\]\s+Forwarding user message to conversation|send_user_message_manager\.go:\d+\]\s+Forwarding mid-turn user message immediately to conversation|http_helpers\.go:\d+\]\s+URL:\s+\S+streamGenerateContent)`)
+	turnCancelRe   = regexp.MustCompile(`(?i)Cancelling in-progress response for conversation`)
 )
 
 type RunResult struct {
@@ -194,6 +196,8 @@ type LogScanResult struct {
 	QuotaLine      string
 	WaitingStarted bool
 	WaitingCleared bool
+	TurnActivity   bool
+	TurnCancelled  bool
 }
 
 // ScanLogEvents incrementally parses agy's backend --log-file for conversation UUID,
@@ -235,6 +239,13 @@ func ScanLogEvents(logPath string, offset int64) LogScanResult {
 		} else if waitingEndRe.MatchString(line) {
 			res.WaitingCleared = true
 			res.WaitingStarted = false
+		}
+		if turnActivityRe.MatchString(line) {
+			res.TurnActivity = true
+			res.TurnCancelled = false
+		} else if turnCancelRe.MatchString(line) {
+			res.TurnCancelled = true
+			res.TurnActivity = false
 		}
 	}
 	return res
@@ -483,12 +494,15 @@ func RunInteractiveOnce(
 	notifier := NewNotifier(opts.NotifyEnabled, DefaultNotifyMinDuration)
 	awakeGuard := NewAwakeGuard(opts.KeepAwakeEnabled)
 	defer awakeGuard.Close()
+	runTracker := NewRunningStateTracker()
 	titleSync := NewTabTitleSync(os.Stdout, guard.IsTTY(), opts.CustomTitle, filepath.Base(cwd))
 	if opts.InitialConvID != "" {
 		if meta, ok := metaReader.Lookup(opts.InitialConvID); ok {
-			titleSync.Update(meta.Title, meta.Preview, meta.Running)
-			notifier.Observe(titleSync.CurrentTitle(), meta.Running, time.Now())
-			awakeGuard.SetActive(meta.Running)
+			nowInit := time.Now()
+			effRunning := runTracker.Observe(nowInit, meta, false, false)
+			titleSync.Update(meta.Title, meta.Preview, effRunning)
+			notifier.Observe(titleSync.CurrentTitle(), effRunning, nowInit)
+			awakeGuard.SetActive(effRunning)
 		}
 	}
 	prevLogOut := log.Writer()
@@ -590,6 +604,7 @@ loop:
 			if cID != "" && cID != convID {
 				if convID != "" {
 					titleSync.OnConversationSwitch()
+					runTracker.Reset()
 				}
 				convID = cID
 				if opts.OnConvChange != nil {
@@ -633,6 +648,7 @@ loop:
 			if cID != "" && cID != convID {
 				if convID != "" {
 					titleSync.OnConversationSwitch()
+					runTracker.Reset()
 				}
 				convID = cID
 				logWaiting = false
@@ -652,13 +668,14 @@ loop:
 				}
 			}
 			if convID != "" {
+				nowTick := time.Now()
 				if meta, ok := metaReader.Lookup(convID); ok {
-					nowTick := time.Now()
-					if !meta.Running {
+					effRunning := runTracker.Observe(nowTick, meta, ev.TurnActivity, ev.TurnCancelled)
+					if !effRunning {
 						logWaiting = false
 					}
-					waiting := meta.Waiting || (meta.Running && logWaiting)
-					titleSync.Update(meta.Title, meta.Preview, meta.Running)
+					waiting := meta.Waiting || (effRunning && logWaiting)
+					titleSync.Update(meta.Title, meta.Preview, effRunning)
 					titleSync.SetWaiting(waiting)
 					if nowTick.Sub(lastCtxPoll) >= 3*time.Second {
 						lastCtxPoll = nowTick
@@ -666,9 +683,16 @@ loop:
 						ctxTok, mod := sessions.ReadLatestTranscriptMetrics(tPath)
 						titleSync.SetContext(ctxTok, mod)
 					}
-					notifier.Observe(titleSync.CurrentTitle(), meta.Running, nowTick)
+					notifier.Observe(titleSync.CurrentTitle(), effRunning, nowTick)
 					notifier.ObserveWaiting(titleSync.CurrentTitle(), waiting, nowTick)
-					awakeGuard.SetActive(meta.Running && !waiting)
+					awakeGuard.SetActive(effRunning && !waiting)
+				} else if ev.TurnActivity {
+					// Brand-new conversation whose summary DB row hasn't flushed yet, or transient SQLITE_BUSY:
+					// honor direct per-session log activity without dropping running state.
+					effRunning := runTracker.Observe(nowTick, sessions.LiveMeta{LastStepIdx: -1}, true, false)
+					titleSync.Update("", "", effRunning)
+					notifier.Observe(titleSync.CurrentTitle(), effRunning, nowTick)
+					awakeGuard.SetActive(effRunning && !logWaiting)
 				}
 			}
 			// Fast path: agy logged a fatal turn-ending `agent executor error: ... (ResourceExhausted, HTTP 429)`

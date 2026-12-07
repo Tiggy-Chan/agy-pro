@@ -78,4 +78,30 @@ func TestFindOpenAndListOpenDetectsKernelFlockOnly(t *testing.T) {
 	if len(list) != 1 || list[0].ID != openID || list[0].Title != "活跃主终端" || !list[0].Running || !list[0].Open {
 		t.Fatalf("expected ONLY top-level openID, got %+v", list)
 	}
+
+	// If another terminal clobbers openID to IDLE in conversation_summaries.db while openID's
+	// private conversations/<id>.db still has an active step, ListOpen must still report Running=true.
+	wdb, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = wdb.Exec(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?`, openID)
+	_ = wdb.Close()
+
+	convsDir := filepath.Join(tmp, "conversations")
+	_ = os.MkdirAll(convsDir, 0o700)
+	cdb, err := sql.Open("sqlite", filepath.Join(convsDir, openID+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cdb.Exec(`CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL); INSERT INTO steps VALUES (0, 132, 2);`)
+	_ = cdb.Close()
+
+	list2, err := ListOpen(dbPath, pdir)
+	if err != nil {
+		t.Fatalf("ListOpen after clobber failed: %v", err)
+	}
+	if len(list2) != 1 || !list2[0].Running {
+		t.Fatalf("expected ListOpen to preserve Running=true via private steps DB, got %+v", list2)
+	}
 }
