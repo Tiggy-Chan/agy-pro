@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/plugin"
@@ -206,7 +207,22 @@ func cmdUpdate(rest []string) int {
 		} else {
 			pArgs = append(pArgs, "--no-sidecar")
 		}
-		if out, pErr := exec.Command(exe, pArgs...).CombinedOutput(); pErr == nil {
+		var out []byte
+		var pErr error
+		maxTries := 1
+		if runtime.GOOS == "windows" {
+			maxTries = 3 // brief retry if Windows Defender is scanning the freshly swapped binary
+		}
+		for try := 0; try < maxTries; try++ {
+			pCtx, pCancel := context.WithTimeout(ctx, 30*time.Second)
+			out, pErr = exec.CommandContext(pCtx, exe, pArgs...).CombinedOutput()
+			pCancel()
+			if pErr == nil || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)
+		}
+		if pErr == nil {
 			fmt.Printf("  %s Synced Antigravity plugin (%s)\n", ui.SGood.Render("✓"), pst.Dir)
 		} else {
 			fmt.Fprintf(os.Stderr, "  %s plugin sync skipped: %v (%s)\n", ui.SAmber.Render("!"), pErr, strings.TrimSpace(string(out)))

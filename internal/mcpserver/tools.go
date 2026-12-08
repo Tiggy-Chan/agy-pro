@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/desktop"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
+	"github.com/Tiggy-Chan/agy-pro/internal/sessions"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
@@ -37,20 +39,33 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "open_dashboard",
 			"title":       "agy-pro Workbench",
-			"description": "Open the interactive agy-pro Workbench (multi-account quota pool, Desktop 429 hot-swap status/switch, Google Colab GPU monitor & runner, and unified Desktop+CLI token usage).",
+			"description": "Open the interactive agy-pro Workbench (dual-pool Gemini & Claude quota status, Desktop 429 hot-swap & routing strategy, cross-surface session search & safe idle handoff, Google Colab GPU monitor & runner, and unified Desktop+CLI token usage with equivalent API USD value).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			"_meta":       paneMeta,
 		},
 		{
 			"name":        "get_pool_status",
 			"title":       "Get Account Pool & Desktop Status",
-			"description": "Return all vault accounts' Gemini 5h/7d and Claude/GPT 5h/7d quotas, cooldowns, active account, and live `agy-pro app` Desktop hot-swap status.",
+			"description": "Return all vault accounts' independent Gemini 5h/7d and Claude/GPT 5h/7d quotas, per-pool cooldowns, aggregate dual-pool remaining totals, routing strategy (drain/balanced), active account, and live `agy-pro app` Desktop hot-swap status.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"refresh": map[string]any{"type": "boolean", "description": "Probe live quotas across all accounts (default false uses cached snapshots)."},
 					"mask":    map[string]any{"type": "boolean", "description": "Mask account emails for privacy."},
 				},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "set_strategy",
+			"title":       "Set Account Routing Strategy",
+			"description": "Configure the multi-account routing strategy: 'drain' (deplete current account before advancing) or 'balanced' (prefer the available account with the highest remaining quota).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"strategy": map[string]any{"type": "string", "enum": []string{"drain", "balanced"}, "description": "Routing strategy ('drain' or 'balanced')."},
+				},
+				"required": []string{"strategy"},
 			},
 			"_meta": modelAndApp,
 		},
@@ -68,14 +83,46 @@ func toolDefinitions() []map[string]any {
 			"_meta": modelAndApp,
 		},
 		{
-			"name":        "get_token_usage",
-			"title":       "Get Unified Token Usage",
-			"description": "Scan local Antigravity Desktop and/or CLI conversation databases to return total tokens, cache hit ratio, daily trend, per-model breakdown, and top workspaces.",
+			"name":        "search_sessions",
+			"title":       "Search Desktop & CLI Sessions",
+			"description": "Run instant FTS5 full-text search across Antigravity Desktop and/or CLI conversations (or list recent sessions when query is empty), identifying which surface owns each session's files for safe handoff.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"range":  map[string]any{"type": "string", "enum": []string{"today", "7d", "all"}, "description": "Time window (default 7d)."},
+					"query":   map[string]any{"type": "string", "description": "Full-text search query (leave empty to list recent sessions)."},
+					"surface": map[string]any{"type": "string", "enum": []string{"all", "desktop", "cli"}, "description": "Which surface(s) to query (default all)."},
+					"limit":   map[string]any{"type": "integer", "description": "Maximum results (default 25, max 100)."},
+				},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "handoff_session",
+			"title":       "Safe Offline Session Handoff (CLI <-> Desktop)",
+			"description": "Safely clone an idle conversation (.db with verified WAL checkpoint + brain/ + summary row) between Antigravity CLI and Desktop without modifying the source. Refuses if the session is actively locked on either surface.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"conv_id": map[string]any{"type": "string", "description": "Full conversation UUID or unambiguous prefix."},
+					"to":      map[string]any{"type": "string", "enum": []string{"desktop", "cli"}, "description": "Target surface ('desktop' or 'cli')."},
+					"from":    map[string]any{"type": "string", "enum": []string{"desktop", "cli"}, "description": "Optional source surface (defaults to opposite of 'to')."},
+					"force":   map[string]any{"type": "boolean", "description": "Overwrite if target surface already contains this session."},
+					"dry_run": map[string]any{"type": "boolean", "description": "Preview without writing to disk."},
+				},
+				"required": []string{"conv_id", "to"},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "get_token_usage",
+			"title":       "Get Unified Token Usage & Value Estimate",
+			"description": "Scan local Antigravity Desktop and/or CLI conversation databases to return total tokens, estimated equivalent API USD value, cache hit savings, daily trend, per-model/project/account breakdowns.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"range":  map[string]any{"type": "string", "enum": []string{"today", "7d", "30d", "month", "all"}, "description": "Time window (default 7d)."},
 					"source": map[string]any{"type": "string", "enum": []string{"all", "desktop", "cli"}, "description": "Which surface DBs to scan (default all)."},
+					"mask":   map[string]any{"type": "boolean", "description": "Mask account emails in by_account stats."},
 				},
 			},
 			"_meta": modelAndApp,
@@ -207,8 +254,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return s.toolOpenDashboard(ctx), false
 	case "get_pool_status":
 		return s.toolGetPoolStatus(ctx, rawArgs), false
+	case "set_strategy":
+		return s.toolSetStrategy(rawArgs), false
 	case "switch_account":
 		return s.toolSwitchAccount(ctx, rawArgs), false
+	case "search_sessions":
+		return s.toolSearchSessions(rawArgs), false
+	case "handoff_session":
+		return s.toolHandoffSession(rawArgs), false
 	case "get_token_usage":
 		return s.toolGetTokenUsage(rawArgs), false
 	case "get_colab_status":
@@ -259,40 +312,55 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 	liveDesktop, _ := desktop.QueryLiveStatus(ctx, s.vault.StateDir)
 
 	type acctRow struct {
-		Email     string   `json:"email"`
-		Display   string   `json:"display"`
-		Active    bool     `json:"active"`
-		Available bool     `json:"available"`
-		Status    string   `json:"status"`
-		H5Rem     *float64 `json:"h5_rem,omitempty"`
-		D7Rem     *float64 `json:"d7_rem,omitempty"`
-		C5Rem     *float64 `json:"c5_rem,omitempty"`
-		C7Rem     *float64 `json:"c7_rem,omitempty"`
-		H5Reset   float64  `json:"h5_reset,omitempty"`
-		D7Reset   float64  `json:"d7_reset,omitempty"`
-		Error     string   `json:"error,omitempty"`
+		Email            string   `json:"email"`
+		Display          string   `json:"display"`
+		Active           bool     `json:"active"`
+		Available        bool     `json:"available"`
+		Status           string   `json:"status"`
+		GeminiAvailable  bool     `json:"gemini_available"`
+		GeminiStatus     string   `json:"gemini_status"`
+		GeminiCoolingSec int      `json:"gemini_cooling_sec,omitempty"`
+		ClaudeAvailable  bool     `json:"claude_available"`
+		ClaudeStatus     string   `json:"claude_status"`
+		ClaudeCoolingSec int      `json:"claude_cooling_sec,omitempty"`
+		H5Rem            *float64 `json:"h5_rem,omitempty"`
+		D7Rem            *float64 `json:"d7_rem,omitempty"`
+		C5Rem            *float64 `json:"c5_rem,omitempty"`
+		C7Rem            *float64 `json:"c7_rem,omitempty"`
+		H5Reset          float64  `json:"h5_reset,omitempty"`
+		D7Reset          float64  `json:"d7_reset,omitempty"`
+		C5Reset          float64  `json:"c5_reset,omitempty"`
+		C7Reset          float64  `json:"c7_reset,omitempty"`
+		Error            string   `json:"error,omitempty"`
 	}
 
 	activeEmail := st.Active
 	if liveDesktop != nil && liveDesktop.ActiveEmail != "" {
 		activeEmail = liveDesktop.ActiveEmail
 	}
+	dp := router.SummarizeDualPool(order, st, quotas, now)
+	strat := vault.EffectiveStrategy(st)
 	rows := make([]acctRow, 0, len(order))
-	ready := 0
 	var lines []string
 	for _, e := range order {
-		ok, why := router.AccountAvailability(e, st, quotas, now)
-		if ok {
-			ready++
-		}
+		gOK, gWhy := router.AccountAvailabilityForPool(e, router.PoolGemini, st, quotas, now)
+		cOK, cWhy := router.AccountAvailabilityForPool(e, router.PoolClaude, st, quotas, now)
+		gRemSec, _ := router.PoolCooldownRemaining(e, router.PoolGemini, st, now)
+		cRemSec, _ := router.PoolCooldownRemaining(e, router.PoolClaude, st, now)
 		q := quotas[e]
 		disp := ui.DisplayEmail(e, mask)
 		row := acctRow{
-			Email:     e,
-			Display:   disp,
-			Active:    e == activeEmail,
-			Available: ok,
-			Status:    why,
+			Email:            e,
+			Display:          disp,
+			Active:           e == activeEmail,
+			Available:        gOK,
+			Status:           gWhy,
+			GeminiAvailable:  gOK,
+			GeminiStatus:     gWhy,
+			GeminiCoolingSec: int(gRemSec),
+			ClaudeAvailable:  cOK,
+			ClaudeStatus:     cWhy,
+			ClaudeCoolingSec: int(cRemSec),
 		}
 		if mask {
 			row.Email = disp
@@ -301,6 +369,7 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 			row.H5Rem, row.D7Rem = q.H5Rem, q.D7Rem
 			row.C5Rem, row.C7Rem = q.C5Rem, q.C7Rem
 			row.H5Reset, row.D7Reset = q.H5Reset, q.D7Reset
+			row.C5Reset, row.C7Reset = q.C5Reset, q.C7Reset
 			row.Error = q.Error
 		}
 		rows = append(rows, row)
@@ -309,14 +378,20 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 		if e == activeEmail {
 			mark = "*"
 		}
-		g5, g7 := "-", "-"
+		g5, g7, c5, c7 := "-", "-", "-", "-"
 		if q != nil && q.H5Rem != nil {
 			g5 = fmt.Sprintf("%.0f%%", *q.H5Rem)
 		}
 		if q != nil && q.D7Rem != nil {
 			g7 = fmt.Sprintf("%.0f%%", *q.D7Rem)
 		}
-		lines = append(lines, fmt.Sprintf("%s %s | G5h:%s G7d:%s | %s", mark, disp, g5, g7, why))
+		if q != nil && q.C5Rem != nil {
+			c5 = fmt.Sprintf("%.0f%%", *q.C5Rem)
+		}
+		if q != nil && q.C7Rem != nil {
+			c7 = fmt.Sprintf("%.0f%%", *q.C7Rem)
+		}
+		lines = append(lines, fmt.Sprintf("%s %s | G:%s/%s (%s) | C:%s/%s (%s)", mark, disp, g5, g7, gWhy, c5, c7, cWhy))
 	}
 
 	deskMap := map[string]any{"managed": false}
@@ -336,11 +411,14 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 		deskSummary = fmt.Sprintf("Desktop hot-swap: ACTIVE (%s, %d failovers)", cp.ActiveEmail, cp.FailoverCount)
 	}
 
-	summary := fmt.Sprintf("agy-pro Pool (%d/%d ready) | %s\n%s", ready, len(order), deskSummary, strings.Join(lines, "\n"))
+	summary := fmt.Sprintf("agy-pro Pool (%s · G %d/%d · C %d/%d ready) | %s\n%s",
+		strat, dp.GeminiReady, len(order), dp.ClaudeReady, len(order), deskSummary, strings.Join(lines, "\n"))
 	return summary, map[string]any{
 		"version":     vault.Version,
-		"ready_count": ready,
+		"strategy":    strat,
+		"ready_count": dp.GeminiReady,
 		"total_count": len(order),
+		"dual_pool":   dp,
 		"active":      ui.DisplayEmail(activeEmail, mask),
 		"reserve_pct": st.ReservePct,
 		"desktop":     deskMap,
@@ -437,11 +515,15 @@ func (s *Server) collectColabSnapshot(ctx context.Context, refresh, mask bool) (
 	}
 }
 
-func (s *Server) collectUsageSnapshot(rangeStr, source string) (string, map[string]any) {
+func (s *Server) collectUsageSnapshot(rangeStr, source string, mask bool) (string, map[string]any) {
 	rk := usage.Range7Days
 	switch strings.ToLower(strings.TrimSpace(rangeStr)) {
 	case "today", "1d":
 		rk = usage.RangeToday
+	case "30d":
+		rk = usage.Range30Days
+	case "month":
+		rk = usage.RangeMonth
 	case "all":
 		rk = usage.RangeAll
 	default:
@@ -461,75 +543,242 @@ func (s *Server) collectUsageSnapshot(rangeStr, source string) (string, map[stri
 		reports = append(reports, usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).Scan(rk, now))
 	}
 	rep := usage.MergeReports(rk, reports...)
+	accts := usage.ScanAccountDispatch(s.vault.StateDir, s.vault.LogsDir, usage.Window{Kind: rk}, now)
+	acctOut := make([]usage.AccountDispatchRow, 0, len(accts))
+	for _, a := range accts {
+		cp := a
+		cp.Email = ui.DisplayEmail(cp.Email, mask)
+		acctOut = append(acctOut, cp)
+	}
 
 	type mOut struct {
-		Model     string  `json:"model"`
-		Calls     int     `json:"calls"`
-		Total     int64   `json:"total_tokens"`
-		Output    int64   `json:"output_tokens"`
-		CacheHit  float64 `json:"cache_hit_pct"`
+		Model      string  `json:"model"`
+		Calls      int     `json:"calls"`
+		Total      int64   `json:"total_tokens"`
+		Output     int64   `json:"output_tokens"`
+		CacheHit   float64 `json:"cache_hit_pct"`
+		EstCostUSD float64 `json:"est_cost_usd"`
 	}
 	models := make([]mOut, 0, len(rep.ByModel))
 	for i, m := range rep.ByModel {
-		if i >= 10 {
+		if i >= 12 {
 			break
 		}
 		models = append(models, mOut{
-			Model:    m.Model,
-			Calls:    m.Stats.Calls,
-			Total:    m.Stats.TotalTokens(),
-			Output:   m.Stats.Output,
-			CacheHit: m.Stats.CacheHitPct(),
+			Model:      m.Model,
+			Calls:      m.Stats.Calls,
+			Total:      m.Stats.TotalTokens(),
+			Output:     m.Stats.Output,
+			CacheHit:   m.Stats.CacheHitPct(),
+			EstCostUSD: m.Stats.CostUSD,
 		})
 	}
 	type wOut struct {
-		Workspace string `json:"workspace"`
-		Sessions  int    `json:"sessions"`
-		Total     int64  `json:"total_tokens"`
+		Workspace  string  `json:"workspace"`
+		Sessions   int     `json:"sessions"`
+		Calls      int     `json:"calls"`
+		Total      int64   `json:"total_tokens"`
+		EstCostUSD float64 `json:"est_cost_usd"`
 	}
 	workspaces := make([]wOut, 0, len(rep.ByWorkspace))
 	for i, w := range rep.ByWorkspace {
-		if i >= 8 {
+		if i >= 10 {
 			break
 		}
 		workspaces = append(workspaces, wOut{
-			Workspace: w.Workspace,
-			Sessions:  w.Sessions,
-			Total:     w.Stats.TotalTokens(),
+			Workspace:  w.Workspace,
+			Sessions:   w.Sessions,
+			Calls:      w.Stats.Calls,
+			Total:      w.Stats.TotalTokens(),
+			EstCostUSD: w.Stats.CostUSD,
 		})
 	}
 
-	summary := fmt.Sprintf("Token Usage (%s · %s): %s total (%d calls, %d convs, %.1f%% cache hit, %s output)",
-		rangeStr, src, usage.FmtTokens(rep.Total.TotalTokens()), rep.Total.Calls, rep.ActiveConvs, rep.Total.CacheHitPct(), usage.FmtTokens(rep.Total.Output))
+	summary := fmt.Sprintf("Token Usage (%s · %s): %s total · est. %s (cache saved %s, %.1f%% hit, %d calls, %d convs)",
+		rk.Code(), src, usage.FmtTokens(rep.Total.TotalTokens()), usage.FmtUSD(rep.Total.CostUSD),
+		usage.FmtUSD(rep.Total.CacheSavedUSD), rep.Total.CacheHitPct(), rep.Total.Calls, rep.ActiveConvs)
 	return summary, map[string]any{
-		"range":         rangeStr,
-		"source":        src,
-		"total_tokens":  rep.Total.TotalTokens(),
-		"input_tokens":  rep.Total.Input,
-		"cache_read":    rep.Total.CacheRead,
-		"output_tokens": rep.Total.Output,
-		"thinking":      rep.Total.Thinking,
-		"cache_hit_pct": rep.Total.CacheHitPct(),
-		"calls":         rep.Total.Calls,
-		"active_convs":  rep.ActiveConvs,
-		"daily":         rep.Daily,
-		"by_model":      models,
-		"by_workspace":  workspaces,
+		"range":           rk.Code(),
+		"source":          src,
+		"total_tokens":    rep.Total.TotalTokens(),
+		"input_tokens":    rep.Total.Input,
+		"cache_read":      rep.Total.CacheRead,
+		"output_tokens":   rep.Total.Output,
+		"thinking":        rep.Total.Thinking,
+		"cache_hit_pct":   rep.Total.CacheHitPct(),
+		"est_cost_usd":    rep.Total.CostUSD,
+		"cache_saved_usd": rep.Total.CacheSavedUSD,
+		"calls":           rep.Total.Calls,
+		"active_convs":    rep.ActiveConvs,
+		"daily":           rep.Daily,
+		"by_model":        models,
+		"by_workspace":    workspaces,
+		"by_account":      acctOut,
+	}
+}
+
+func (s *Server) collectSessionsSnapshot(query, surface string, limit int) (string, map[string]any) {
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	surf := strings.ToLower(strings.TrimSpace(surface))
+	if surf == "" {
+		surf = sessions.SurfaceAll
+	}
+	home := vault.HomeDir()
+
+	type sessRow struct {
+		ID            string `json:"conversation_id"`
+		Title         string `json:"title"`
+		Surface       string `json:"surface"`
+		Workspace     string `json:"workspace"`
+		StepCount     int    `json:"step_count"`
+		Running       bool   `json:"running"`
+		ModifiedAt    string `json:"modified_at,omitempty"`
+		Snippet       string `json:"snippet,omitempty"`
+		HandoffTarget string `json:"handoff_target"`
+		CanHandoff    bool   `json:"can_handoff"`
+	}
+	toRow := func(sess sessions.Session, snippet string) sessRow {
+		target := sessions.SurfaceDesktop
+		if sess.Surface == sessions.SurfaceDesktop {
+			target = sessions.SurfaceCLI
+		}
+		mod := ""
+		if !sess.ModifiedAt.IsZero() {
+			mod = sess.ModifiedAt.Format("2006-01-02 15:04")
+		}
+		title := strings.TrimSpace(sess.Title)
+		if title == "" {
+			title = strings.TrimSpace(sess.Preview)
+		}
+		if title == "" {
+			title = sess.ID
+		}
+		hasDB := false
+		if sessions.IsSafeConvID(sess.ID) {
+			if info, err := os.Stat(filepath.Join(sessions.SurfaceDirFor(sess.Surface), "conversations", sess.ID+".db")); err == nil && !info.IsDir() {
+				hasDB = true
+			}
+		}
+		return sessRow{
+			ID:            sess.ID,
+			Title:         title,
+			Surface:       sess.Surface,
+			Workspace:     sess.PrimaryWorkspace(home),
+			StepCount:     sess.Steps,
+			Running:       sess.Running,
+			ModifiedAt:    mod,
+			Snippet:       snippet,
+			HandoffTarget: target,
+			CanHandoff:    hasDB,
+		}
+	}
+
+	rows := make([]sessRow, 0)
+	trimmedQ := strings.TrimSpace(query)
+	if trimmedQ != "" {
+		hits, _ := sessions.SearchFullTextSurfaces(surf, trimmedQ, limit)
+		for _, h := range hits {
+			rows = append(rows, toRow(h.Session, h.Snippet))
+		}
+	} else {
+		list, _ := sessions.ListSurfaces(surf, limit)
+		for _, sess := range list {
+			rows = append(rows, toRow(sess, ""))
+		}
+	}
+
+	summary := fmt.Sprintf("Sessions (%s · query=%q): %d result(s)", surf, trimmedQ, len(rows))
+	return summary, map[string]any{
+		"query":    trimmedQ,
+		"surface":  surf,
+		"count":    len(rows),
+		"sessions": rows,
 	}
 }
 
 func (s *Server) toolOpenDashboard(ctx context.Context) callToolResult {
 	poolText, poolData := s.collectPoolSnapshot(ctx, false, false)
 	colabText, colabData := s.collectColabSnapshot(ctx, false, false)
-	usageText, usageData := s.collectUsageSnapshot("7d", "all")
+	usageText, usageData := s.collectUsageSnapshot("7d", "all", false)
+	_, sessData := s.collectSessionsSnapshot("", "all", 20)
 	return toolOK(
 		poolText+"\n\n"+colabText+"\n\n"+usageText,
 		map[string]any{
-			"pool":  poolData,
-			"colab": colabData,
-			"usage": usageData,
+			"pool":     poolData,
+			"colab":    colabData,
+			"usage":    usageData,
+			"sessions": sessData,
 		},
 	)
+}
+
+func (s *Server) toolSetStrategy(rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Strategy string `json:"strategy"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Strategy) == "" {
+		return toolErr("strategy parameter is required ('drain' or 'balanced')")
+	}
+	norm, ok := vault.NormalizeStrategy(args.Strategy)
+	if !ok {
+		return toolErr("strategy must be 'drain' or 'balanced'")
+	}
+	if err := s.vault.UpdateState(func(ws *vault.State) {
+		ws.Strategy = norm
+	}); err != nil {
+		return toolErr(err.Error())
+	}
+	return toolOK("Routing strategy set to "+norm, map[string]any{"strategy": norm})
+}
+
+func (s *Server) toolSearchSessions(rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Query   string `json:"query"`
+		Surface string `json:"surface"`
+		Limit   int    `json:"limit"`
+	}
+	args.Surface = sessions.SurfaceAll
+	args.Limit = 25
+	_ = json.Unmarshal(rawArgs, &args)
+	txt, data := s.collectSessionsSnapshot(args.Query, args.Surface, args.Limit)
+	return toolOK(txt, data)
+}
+
+func (s *Server) toolHandoffSession(rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		ConvID string `json:"conv_id"`
+		To     string `json:"to"`
+		From   string `json:"from"`
+		Force  bool   `json:"force"`
+		DryRun bool   `json:"dry_run"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.ConvID) == "" || strings.TrimSpace(args.To) == "" {
+		return toolErr("conv_id and to ('desktop' or 'cli') are required")
+	}
+	res, err := sessions.HandoffSession(sessions.HandoffOptions{
+		ConvID:      args.ConvID,
+		FromSurface: args.From,
+		ToSurface:   args.To,
+		Force:       args.Force,
+		DryRun:      args.DryRun,
+	})
+	if err != nil {
+		return toolErr(err.Error())
+	}
+	verb := "Cloned"
+	if res.DryRun {
+		verb = "Dry-run preview"
+	}
+	msg := fmt.Sprintf("%s %s (%s -> %s, %s)", verb, res.ConvID, res.FromSurface, res.ToSurface, sessions.FmtBytes(res.CopiedDBBytes))
+	if res.SummaryWarning != "" {
+		msg += " (summary warning: " + res.SummaryWarning + ")"
+	}
+	return toolOK(msg, res)
 }
 
 func (s *Server) toolGetPoolStatus(ctx context.Context, rawArgs json.RawMessage) callToolResult {
@@ -590,6 +839,7 @@ func (s *Server) toolSwitchAccount(ctx context.Context, rawArgs json.RawMessage)
 			ws.Active = matched
 			ws.Order = order
 			delete(ws.Cooldowns, matched)
+			delete(ws.PoolCooldowns, matched)
 		})
 		if acct := accounts[matched]; acct != nil {
 			_ = s.vault.ActivateToken(acct)
@@ -610,11 +860,12 @@ func (s *Server) toolGetTokenUsage(rawArgs json.RawMessage) callToolResult {
 	var args struct {
 		Range  string `json:"range"`
 		Source string `json:"source"`
+		Mask   bool   `json:"mask"`
 	}
 	args.Range = "7d"
 	args.Source = "all"
 	_ = json.Unmarshal(rawArgs, &args)
-	txt, data := s.collectUsageSnapshot(args.Range, args.Source)
+	txt, data := s.collectUsageSnapshot(args.Range, args.Source, args.Mask)
 	return toolOK(txt, data)
 }
 

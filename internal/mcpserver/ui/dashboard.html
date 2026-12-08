@@ -3,65 +3,91 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
 <title>agy-pro Workbench</title>
 <style>
   :root {
+    color-scheme: light dark;
     --bg: #0f1117; --surface: #171a23; --surface2: #1e2330; --border: #2a3040;
     --text: #e6ebf5; --muted: #8b95ad; --accent: #4c8dff; --accent-soft: rgba(76,141,255,.16);
     --good: #34d399; --amber: #fbbf24; --danger: #f87171; --danger-soft: rgba(248,113,113,.15);
+    --scroll-track: #141720; --scroll-thumb: #3c465c;
     --radius: 10px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    accent-color: var(--accent);
+    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
   }
+  :root[data-theme="dark"] { color-scheme: dark; }
   :root[data-theme="light"] {
+    color-scheme: light;
     --bg: #f6f7fb; --surface: #ffffff; --surface2: #eef1f7; --border: #dce1ec;
     --text: #161b26; --muted: #5c667d; --accent: #2563eb; --accent-soft: rgba(37,99,235,.12);
     --good: #059669; --amber: #d97706; --danger: #dc2626; --danger-soft: rgba(220,38,38,.12);
+    --scroll-track: #eef1f7; --scroll-thumb: #94a3b8;
   }
   @media (prefers-color-scheme: light) {
     :root:not([data-theme="dark"]) {
       --bg: #f6f7fb; --surface: #ffffff; --surface2: #eef1f7; --border: #dce1ec;
       --text: #161b26; --muted: #5c667d; --accent: #2563eb; --accent-soft: rgba(37,99,235,.12);
       --good: #059669; --amber: #d97706; --danger: #dc2626; --danger-soft: rgba(220,38,38,.12);
+      --scroll-track: #eef1f7; --scroll-thumb: #94a3b8;
     }
+  }
+  @supports not (scrollbar-color: auto) {
+    :root, .table-wrapper { scrollbar-width: auto; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 4px; }
+    ::-webkit-scrollbar-track { background: var(--scroll-track); }
   }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 14px; background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; }
-  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--surface2); color: var(--muted); border: 1px solid var(--border); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; flex-wrap: wrap; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--surface2); color: var(--muted); border: 1px solid var(--border); white-space: nowrap; }
   .pill.good { color: var(--good); border-color: rgba(52,211,153,.35); }
-  .pill.warn { color: var(--amber); border-color: rgba(251,191,36,.4); }
+  .pill.warn { color: var(--amber); border-color: rgba(251,191,36,.45); }
   .pill.danger { color: var(--danger); background: var(--danger-soft); border-color: rgba(248,113,113,.45); font-weight: 600; }
-  .tabs { display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
-  .tab { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 5px 11px; border-radius: 7px; cursor: pointer; font-weight: 500; font-size: 12.5px; }
-  .tab.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(76,141,255,.35); }
+  .pill.accent { color: var(--accent); background: var(--accent-soft); border-color: rgba(76,141,255,.4); }
+  .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 4px; scroll-snap-type: inline proximity; }
+  .tab { position: relative; flex: none; scroll-snap-align: start; background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 11px 8px; border-radius: 7px 7px 0 0; cursor: pointer; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+  .tab[aria-selected="true"] { color: var(--accent); background: var(--accent-soft); }
+  .tab[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 4px 0; border-block-end: 2px solid var(--accent); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 8px; margin-bottom: 10px; }
   .kpi { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
   .kpi .lbl { color: var(--muted); font-size: 11px; }
-  .kpi .val { font-size: 16px; font-weight: 700; margin-top: 2px; }
+  .kpi .val { font-size: 15px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
   .banner { padding: 8px 10px; border-radius: 8px; background: var(--danger-soft); border: 1px solid rgba(248,113,113,.4); color: var(--danger); display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 6px; border-bottom: 1px solid var(--border); font-size: 11px; text-transform: uppercase; }
+  .table-wrapper { overflow: auto; max-inline-size: 100%; max-block-size: min(460px, 70vh); container-type: inline-size; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+  thead { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface); }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 6px; border-bottom: 1px solid var(--border); font-size: 11px; text-transform: uppercase; white-space: nowrap; }
   td { padding: 7px 6px; border-bottom: 1px solid rgba(128,128,128,.12); vertical-align: middle; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
-  .bar-wrap { display: inline-flex; align-items: center; gap: 5px; }
-  .bar { width: 54px; height: 6px; background: var(--surface2); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-wrap { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .bar { width: 46px; height: 6px; background: var(--surface2); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
   .bar > i { display: block; height: 100%; background: var(--good); }
   .bar > i.mid { background: var(--amber); }
   .bar > i.low { background: var(--danger); }
-  .btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
-  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover:not(:disabled) { opacity: .92; color: #fff; }
   .btn.danger { background: var(--danger-soft); border-color: rgba(248,113,113,.5); color: var(--danger); }
   .btn:disabled { opacity: .5; cursor: default; }
   .row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  select, input { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+  select, input { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  .search-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .search-form input[type="search"] { flex: 1 1 180px; min-width: 140px; }
+  .snippet { color: var(--muted); font-size: 11px; margin-top: 2px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .spark { display: flex; align-items: flex-end; gap: 3px; height: 48px; padding-top: 6px; }
   .spark .col { flex: 1; background: var(--accent-soft); border-top: 2px solid var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
-  .toast { position: fixed; bottom: 12px; right: 12px; background: var(--surface2); border: 1px solid var(--border); padding: 7px 12px; border-radius: 8px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.35); display: none; }
+  .toast { position: fixed; bottom: 12px; right: 12px; background: var(--surface2); border: 1px solid var(--border); padding: 7px 12px; border-radius: 8px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.35); display: none; z-index: 20; }
   .toast.show { display: block; }
   .muted { color: var(--muted); }
-  .hidden { display: none; }
+  .pool-stack { display: flex; flex-direction: column; gap: 2px; }
+  .status-pills { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 </style>
 </head>
 <body>
@@ -72,38 +98,66 @@
       <span id="deskPill" class="pill">Desktop: checking…</span>
     </div>
     <div class="row-actions">
-      <button class="btn" id="btnRefresh">↻ Refresh</button>
+      <button type="button" class="btn" id="btnStrategy" title="Toggle routing strategy (drain / balanced)">Strategy: drain</button>
+      <button type="button" class="btn" id="btnRefresh">↻ Refresh</button>
     </div>
   </div>
 
-  <div class="tabs">
-    <button class="tab active" data-tab="pool">Account Pool</button>
-    <button class="tab" data-tab="colab">Colab GPU <span id="colabBadge"></span></button>
-    <button class="tab" data-tab="usage">Token Usage</button>
+  <div class="tabs" role="tablist" focusgroup="tablist nomemory" aria-label="agy-pro workbench views">
+    <button type="button" class="tab" role="tab" id="tab-btn-pool" aria-selected="true" focusgroupstart data-tab="pool">Account Pool</button>
+    <button type="button" class="tab" role="tab" id="tab-btn-sessions" aria-selected="false" data-tab="sessions">Sessions &amp; Handoff</button>
+    <button type="button" class="tab" role="tab" id="tab-btn-colab" aria-selected="false" data-tab="colab">Colab GPU <span id="colabBadge"></span></button>
+    <button type="button" class="tab" role="tab" id="tab-btn-usage" aria-selected="false" data-tab="usage">Token Usage</button>
   </div>
 
-  <!-- TAB 1: POOL -->
-  <section id="tab-pool">
+  <!-- TAB 1: DUAL-POOL ACCOUNT POOL -->
+  <section id="tab-pool" role="tabpanel" aria-labelledby="tab-btn-pool">
     <div class="kpis" id="poolKpis"></div>
     <div class="card">
-      <table>
-        <thead><tr><th>Account</th><th>Gemini 5h</th><th>Gemini 7d</th><th>Claude</th><th>Status</th><th class="num">Action</th></tr></thead>
-        <tbody id="poolBody"><tr><td colspan="6" class="muted">Loading account pool…</td></tr></tbody>
-      </table>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Dual-pool account status">
+        <table>
+          <thead><tr><th>Account</th><th>Gemini 5h / 7d</th><th>Claude 5h / 7d</th><th>Pool Status</th><th class="num">Action</th></tr></thead>
+          <tbody id="poolBody"><tr><td colspan="5" class="muted">Loading account pool…</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
-  <!-- TAB 2: COLAB -->
-  <section id="tab-colab" class="hidden">
-    <div id="burnBanner" class="banner hidden">
+  <!-- TAB 2: CROSS-SURFACE SESSIONS & SAFE HANDOFF -->
+  <section id="tab-sessions" role="tabpanel" aria-labelledby="tab-btn-sessions" hidden>
+    <div class="card">
+      <form id="sessForm" class="search-form">
+        <label for="sessQuery" class="sr-only">Search conversations across Desktop and CLI</label>
+        <input id="sessQuery" type="search" placeholder="FTS5 full-text search across Desktop &amp; CLI (empty = recent)…" autocomplete="off" />
+        <label for="sessSurface" class="sr-only">Surface filter</label>
+        <select id="sessSurface">
+          <option value="all">Desktop + CLI</option>
+          <option value="desktop">Desktop only</option>
+          <option value="cli">CLI only</option>
+        </select>
+        <button type="submit" class="btn primary">Search</button>
+      </form>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Cross-surface conversations">
+        <table>
+          <thead><tr><th>Session</th><th>Surface</th><th>Workspace</th><th class="num">Updated</th><th class="num">Handoff</th></tr></thead>
+          <tbody id="sessBody"><tr><td colspan="5" class="muted">Loading cross-surface sessions…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: COLAB GPU -->
+  <section id="tab-colab" role="tabpanel" aria-labelledby="tab-btn-colab" hidden>
+    <div id="burnBanner" class="banner" hidden>
       <span id="burnText"></span>
-      <button class="btn danger" id="btnStopAll">Stop All VMs</button>
+      <button type="button" class="btn danger" id="btnStopAll">Stop All VMs</button>
     </div>
     <div class="kpis" id="colabKpis"></div>
     <div class="card">
       <div class="row-actions" style="justify-content:space-between; margin-bottom:8px;">
         <strong>Quick Allocate GPU / TPU (Auto-Fallback)</strong>
         <div class="row-actions">
+          <label for="gpuSelect" class="sr-only">Select GPU or TPU</label>
           <select id="gpuSelect">
             <option value="G4,A100,L4">G4 → A100 → L4 (Auto Fallback)</option>
             <option value="L4">L4 (22.5GB · 1.54 CU/h)</option>
@@ -112,65 +166,91 @@
             <option value="T4">T4 (15GB · 1.07 CU/h)</option>
             <option value="CPU">CPU (0.07 CU/h)</option>
           </select>
-          <button class="btn primary" id="btnAlloc">+ Start Runtime</button>
+          <button type="button" class="btn primary" id="btnAlloc">+ Start Runtime</button>
         </div>
       </div>
-      <table>
-        <thead><tr><th>Account</th><th class="num">CU</th><th class="num">Burn/h</th><th class="num">VMs</th><th>Unlocked GPUs</th><th class="num">90d Expiry</th></tr></thead>
-        <tbody id="colabBody"><tr><td colspan="6" class="muted">Loading Colab pool…</td></tr></tbody>
-      </table>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Colab compute unit balances">
+        <table>
+          <thead><tr><th>Account</th><th class="num">CU</th><th class="num">Burn/h</th><th class="num">VMs</th><th>Unlocked GPUs</th><th class="num">90d Expiry</th></tr></thead>
+          <tbody id="colabBody"><tr><td colspan="6" class="muted">Loading Colab pool…</td></tr></tbody>
+        </table>
+      </div>
     </div>
     <div class="card" id="colabSessionsCard">
       <strong style="display:block; margin-bottom:6px;">Active Colab Runtimes</strong>
-      <table>
-        <thead><tr><th>Session</th><th>GPU</th><th>Account</th><th>Endpoint</th><th class="num">Action</th></tr></thead>
-        <tbody id="colabSessionsBody"><tr><td colspan="5" class="muted">No active runtimes (0.00 CU/h)</td></tr></tbody>
-      </table>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Active Colab runtimes">
+        <table>
+          <thead><tr><th>Session</th><th>GPU</th><th>Account</th><th>Endpoint</th><th class="num">Action</th></tr></thead>
+          <tbody id="colabSessionsBody"><tr><td colspan="5" class="muted">No active runtimes (0.00 CU/h)</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
-  <!-- TAB 3: USAGE -->
-  <section id="tab-usage" class="hidden">
+  <!-- TAB 4: TOKEN USAGE & API VALUE -->
+  <section id="tab-usage" role="tabpanel" aria-labelledby="tab-btn-usage" hidden>
     <div class="row-actions" style="margin-bottom:10px; justify-content:space-between;">
       <div class="row-actions">
-        <button class="btn range-btn" data-range="today">Today</button>
-        <button class="btn primary range-btn" data-range="7d">7 Days</button>
-        <button class="btn range-btn" data-range="all">All</button>
+        <button type="button" class="btn range-btn" data-range="today">Today</button>
+        <button type="button" class="btn primary range-btn" data-range="7d">7d</button>
+        <button type="button" class="btn range-btn" data-range="30d">30d</button>
+        <button type="button" class="btn range-btn" data-range="month">Month</button>
+        <button type="button" class="btn range-btn" data-range="all">All</button>
       </div>
       <div class="row-actions">
-        <button class="btn primary src-btn" data-src="all">Desktop + CLI</button>
-        <button class="btn src-btn" data-src="desktop">Desktop</button>
-        <button class="btn src-btn" data-src="cli">CLI</button>
+        <button type="button" class="btn primary src-btn" data-src="all">Desktop + CLI</button>
+        <button type="button" class="btn src-btn" data-src="desktop">Desktop</button>
+        <button type="button" class="btn src-btn" data-src="cli">CLI</button>
       </div>
     </div>
     <div class="kpis" id="usageKpis"></div>
     <div class="card">
-      <strong style="font-size:12px;">Daily Token Trend</strong>
+      <strong style="font-size:12px;">Daily Token &amp; Value Trend</strong>
       <div class="spark" id="usageSpark"></div>
     </div>
     <div class="card">
       <strong style="display:block; margin-bottom:6px;">By Model</strong>
-      <table>
-        <thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Total</th><th class="num">Output</th><th class="num">Cache Hit</th></tr></thead>
-        <tbody id="usageModels"></tbody>
-      </table>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Token usage by model">
+        <table>
+          <thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Total</th><th class="num">Output</th><th class="num">Hit%</th><th class="num">Est. USD</th></tr></thead>
+          <tbody id="usageModels"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <strong style="display:block; margin-bottom:6px;">By Project / Workspace</strong>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Token usage by project">
+        <table>
+          <thead><tr><th>Workspace</th><th class="num">Sessions</th><th class="num">Calls</th><th class="num">Total</th><th class="num">Est. USD</th></tr></thead>
+          <tbody id="usageWorkspaces"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" id="usageAccountsCard" hidden>
+      <strong style="display:block; margin-bottom:6px;">By Account (Seamless Dispatch)</strong>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Seamless dispatch by account">
+        <table>
+          <thead><tr><th>Account</th><th class="num">Calls</th><th class="num">Share</th><th class="num">Gemini</th><th class="num">Claude</th><th class="num">429 Swaps</th></tr></thead>
+          <tbody id="usageAccounts"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function() {
   let reqSeq = 1;
   const pending = new Map();
-  let state = { tab: "pool", usageRange: "7d", usageSource: "all", pool: null, colab: null, usage: null };
+  let state = { tab: "pool", usageRange: "7d", usageSource: "all", sessQuery: "", sessSurface: "all", pool: null, colab: null, usage: null, sessions: null };
 
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove("show"), 3200);
+    el._t = setTimeout(() => el.classList.remove("show"), 3500);
   }
 
   function rpc(method, params, timeoutMs) {
@@ -230,15 +310,31 @@
     if (n >= 1e3) return (n/1e3).toFixed(1) + "K";
     return String(n);
   }
-  function barCell(rem) {
-    if (rem == null) return '<span class="muted">-</span>';
-    const pct = Math.max(0, Math.min(100, Number(rem)));
+  function fmtUSD(v) {
+    v = Number(v || 0);
+    if (!isFinite(v) || v <= 0) return "$0.00";
+    if (v < 0.01) return "$" + v.toFixed(4);
+    return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec || 0)));
+    if (sec >= 86400) return Math.floor(sec/86400) + "d" + Math.floor((sec%86400)/3600) + "h";
+    if (sec >= 3600) return Math.floor(sec/3600) + "h" + Math.floor((sec%3600)/60) + "m";
+    if (sec >= 60) return Math.floor(sec/60) + "m";
+    return sec + "s";
+  }
+  function barCell(label, rem) {
+    if (rem == null) return `<span class="muted">${esc(label)} -</span>`;
+    const num = Number(rem);
+    if (!Number.isFinite(num)) return `<span class="muted">${esc(label)} -</span>`;
+    const pct = Math.max(0, Math.min(100, num));
     const cls = pct <= 15 ? "low" : (pct <= 40 ? "mid" : "");
-    return `<span class="bar-wrap"><span class="bar"><i class="${cls}" style="width:${pct}%"></i></span><span>${pct.toFixed(0)}%</span></span>`;
+    return `<span class="bar-wrap"><span class="muted" style="width:18px">${esc(label)}</span><span class="bar"><i class="${cls}" style="width:${pct}%"></i></span><span>${pct.toFixed(0)}%</span></span>`;
   }
 
   function applyBundle(d) {
     if (d.pool) { state.pool = d.pool; renderPool(); }
+    if (d.sessions) { state.sessions = d.sessions; renderSessions(); }
     if (d.colab) { state.colab = d.colab; renderColab(); }
     if (d.usage) { state.usage = d.usage; renderUsage(); }
   }
@@ -246,6 +342,10 @@
   function renderPool() {
     const d = state.pool; if (!d) return;
     document.getElementById("verPill").textContent = "v" + (d.version || "");
+    const strat = d.strategy || "drain";
+    const sBtn = document.getElementById("btnStrategy");
+    sBtn.textContent = "Strategy: " + strat;
+    sBtn.dataset.strategy = strat;
     const desk = d.desktop || {};
     const dp = document.getElementById("deskPill");
     if (desk.managed) {
@@ -255,22 +355,61 @@
       dp.className = "pill";
       dp.textContent = "Desktop: standalone (run agy-pro app for 429 hot-swap)";
     }
+    const dual = d.dual_pool || {};
+    const total = Number(d.total_count || dual.total_accounts || 0);
+    const gReady = Number(dual.gemini_ready ?? d.ready_count ?? 0);
+    const cReady = Number(dual.claude_ready ?? 0);
+    const gCool = Number(dual.gemini_cooling || 0);
+    const cCool = Number(dual.claude_cooling || 0);
     document.getElementById("poolKpis").innerHTML = `
-      <div class="kpi"><div class="lbl">Ready Accounts</div><div class="val">${Number(d.ready_count) || 0} / ${Number(d.total_count) || 0}</div></div>
-      <div class="kpi"><div class="lbl">Active Serving</div><div class="val" style="font-size:13px;">${esc(d.active || "-")}</div></div>
-      <div class="kpi"><div class="lbl">Reserve Floor</div><div class="val">${Number(d.reserve_pct || 0).toFixed(0)}%</div></div>
+      <div class="kpi"><div class="lbl">Gemini Pool</div><div class="val" style="color:${gReady > 0 ? "var(--good)" : "var(--danger)"}">${gReady} / ${total} ready</div><div class="sub">5h Σ${Number(dual.gemini_5h_sum || 0).toFixed(0)}% · 7d Σ${Number(dual.gemini_7d_sum || 0).toFixed(0)}%${gCool > 0 ? ` · ❄${gCool}` : ""}</div></div>
+      <div class="kpi"><div class="lbl">Claude / GPT Pool</div><div class="val" style="color:${cReady > 0 ? "var(--good)" : "var(--danger)"}">${cReady} / ${total} ready</div><div class="sub">5h Σ${Number(dual.claude_5h_sum || 0).toFixed(0)}% · 7d Σ${Number(dual.claude_7d_sum || 0).toFixed(0)}%${cCool > 0 ? ` · ❄${cCool}` : ""}</div></div>
+      <div class="kpi"><div class="lbl">Active Serving</div><div class="val" style="font-size:13px;">${esc(d.active || "-")}</div><div class="sub">${esc(strat)} · reserve ${Number(d.reserve_pct || 0).toFixed(0)}%</div></div>
     `;
-    const rows = (d.accounts || []).map(a => `
-      <tr>
-        <td>${a.active ? "<strong>● " : "○ "}${esc(a.display)}${a.active ? "</strong>" : ""}</td>
-        <td>${barCell(a.h5_rem)}</td>
-        <td>${barCell(a.d7_rem)}</td>
-        <td>${a.c7_rem != null ? Number(a.c7_rem).toFixed(0) + "%" : '<span class="muted">-</span>'}</td>
-        <td><span class="pill ${a.available ? "good" : "warn"}">${esc(a.status || (a.available ? "ready" : "cooling"))}</span></td>
-        <td class="num"><button class="btn" data-switch="${esc(a.email)}" ${a.active ? "disabled" : ""}>${a.active ? "Active" : "Use"}</button></td>
-      </tr>
-    `).join("");
-    document.getElementById("poolBody").innerHTML = rows || '<tr><td colspan="6" class="muted">No accounts in vault.</td></tr>';
+    const rows = (d.accounts || []).map(a => {
+      const gOk = a.gemini_available != null ? !!a.gemini_available : !!a.available;
+      const cOk = a.claude_available != null ? !!a.claude_available : true;
+      const gPill = gOk
+        ? `<span class="pill good">G ready</span>`
+        : `<span class="pill warn">G ${a.gemini_cooling_sec > 0 ? "❄" + fmtDur(a.gemini_cooling_sec) : esc(a.gemini_status || "full")}</span>`;
+      const cPill = cOk
+        ? `<span class="pill good">C ready</span>`
+        : `<span class="pill warn">C ${a.claude_cooling_sec > 0 ? "❄" + fmtDur(a.claude_cooling_sec) : esc(a.claude_status || "full")}</span>`;
+      return `
+        <tr>
+          <td>${a.active ? "<strong>● " : "○ "}${esc(a.display)}${a.active ? "</strong>" : ""}</td>
+          <td><div class="pool-stack">${barCell("5h", a.h5_rem)}${barCell("7d", a.d7_rem)}</div></td>
+          <td><div class="pool-stack">${barCell("5h", a.c5_rem)}${barCell("7d", a.c7_rem)}</div></td>
+          <td><div class="status-pills">${gPill}${cPill}</div></td>
+          <td class="num"><button type="button" class="btn" data-switch="${esc(a.email)}" ${a.active ? "disabled" : ""}>${a.active ? "Active" : "Use"}</button></td>
+        </tr>
+      `;
+    }).join("");
+    document.getElementById("poolBody").innerHTML = rows || '<tr><td colspan="5" class="muted">No accounts in vault.</td></tr>';
+  }
+
+  function renderSessions() {
+    const d = state.sessions; if (!d) return;
+    const rows = (d.sessions || []).map(s => {
+      const surfCls = s.surface === "desktop" ? "accent" : "good";
+      const targetLbl = s.handoff_target === "desktop" ? "→ Desktop" : "→ CLI";
+      const btn = s.can_handoff
+        ? `<button type="button" class="btn" data-handoff="${esc(s.conversation_id)}" data-to="${esc(s.handoff_target)}" data-from="${esc(s.surface)}" ${s.running ? "disabled title=\"Close active session before handoff\"" : ""}>${s.running ? "Active" : targetLbl}</button>`
+        : `<span class="muted">indexed</span>`;
+      return `
+        <tr>
+          <td>
+            <div><strong>${esc(s.title)}</strong> <span class="muted">(${esc(String(s.conversation_id || "").slice(0,8))})</span></div>
+            ${s.snippet ? `<div class="snippet" title="${esc(s.snippet)}">${esc(s.snippet)}</div>` : ""}
+          </td>
+          <td><span class="pill ${surfCls}">${esc(s.surface)}</span>${s.running ? ' <span class="pill warn">open</span>' : ""}</td>
+          <td class="muted">${esc(s.workspace || "-")}</td>
+          <td class="num muted">${esc(s.modified_at || "-")}</td>
+          <td class="num">${btn}</td>
+        </tr>
+      `;
+    }).join("");
+    document.getElementById("sessBody").innerHTML = rows || '<tr><td colspan="5" class="muted">No matching sessions found.</td></tr>';
   }
 
   function renderColab() {
@@ -280,10 +419,10 @@
     document.getElementById("colabBadge").innerHTML = vms > 0 ? `<span class="pill danger">●${vms}</span>` : "";
     const banner = document.getElementById("burnBanner");
     if (vms > 0 || burn > 0.001) {
-      banner.classList.remove("hidden");
+      banner.hidden = false;
       document.getElementById("burnText").textContent = `! ${vms} active Colab VM(s) burning ${burn.toFixed(2)} CU/h`;
     } else {
-      banner.classList.add("hidden");
+      banner.hidden = true;
     }
     document.getElementById("colabKpis").innerHTML = `
       <div class="kpi"><div class="lbl">Total CU Balance</div><div class="val">${Number(d.total_cu || 0).toFixed(2)} CU</div></div>
@@ -307,7 +446,7 @@
         <td><span class="pill good">${esc(s.accelerator)}</span></td>
         <td>${esc(s.email)}</td>
         <td class="muted">${esc(s.endpoint)}</td>
-        <td class="num"><button class="btn danger" data-stop="${esc(s.name)}">Stop</button></td>
+        <td class="num"><button type="button" class="btn danger" data-stop="${esc(s.name)}">Stop</button></td>
       </tr>
     `).join("");
     document.getElementById("colabSessionsBody").innerHTML = sRows || '<tr><td colspan="5" class="muted">No active runtimes (0.00 CU/h)</td></tr>';
@@ -316,17 +455,17 @@
   function renderUsage() {
     const d = state.usage; if (!d) return;
     document.getElementById("usageKpis").innerHTML = `
-      <div class="kpi"><div class="lbl">Total Tokens</div><div class="val">${fmtTok(d.total_tokens)}</div></div>
-      <div class="kpi"><div class="lbl">Cache Hit</div><div class="val" style="color:var(--good)">${Number(d.cache_hit_pct || 0).toFixed(1)}%</div></div>
-      <div class="kpi"><div class="lbl">Output</div><div class="val">${fmtTok(d.output_tokens)}</div></div>
-      <div class="kpi"><div class="lbl">Calls / Convs</div><div class="val">${Number(d.calls) || 0} / ${Number(d.active_convs) || 0}</div></div>
+      <div class="kpi"><div class="lbl">Est. API Value</div><div class="val" style="color:var(--good)">${fmtUSD(d.est_cost_usd)}</div><div class="sub">Cache saved ~${fmtUSD(d.cache_saved_usd)}</div></div>
+      <div class="kpi"><div class="lbl">Total Tokens</div><div class="val">${fmtTok(d.total_tokens)}</div><div class="sub">Output ${fmtTok(d.output_tokens)}</div></div>
+      <div class="kpi"><div class="lbl">Cache Hit</div><div class="val" style="color:var(--good)">${Number(d.cache_hit_pct || 0).toFixed(1)}%</div><div class="sub">${Number(d.calls) || 0} calls · ${Number(d.active_convs) || 0} convs</div></div>
     `;
     const days = d.daily || [];
     const maxT = Math.max(1, ...days.map(x => Number(x.Tokens || x.tokens || 0)));
     document.getElementById("usageSpark").innerHTML = days.map(x => {
       const t = Number(x.Tokens || x.tokens || 0);
+      const cost = Number(x.CostUSD || x.cost_usd || 0);
       const h = Math.max(4, Math.round((t / maxT) * 100));
-      return `<div class="col" style="height:${h}%" title="${esc(x.Date || x.date)}: ${fmtTok(t)}"></div>`;
+      return `<div class="col" style="height:${h}%" title="${esc(x.Date || x.date)}: ${fmtTok(t)} (${fmtUSD(cost)})"></div>`;
     }).join("") || '<span class="muted">No daily records</span>';
     document.getElementById("usageModels").innerHTML = (d.by_model || []).map(m => `
       <tr>
@@ -335,8 +474,31 @@
         <td class="num"><strong>${fmtTok(m.total_tokens)}</strong></td>
         <td class="num">${fmtTok(m.output_tokens)}</td>
         <td class="num">${Number(m.cache_hit_pct || 0).toFixed(0)}%</td>
+        <td class="num" style="color:var(--good)"><strong>${fmtUSD(m.est_cost_usd)}</strong></td>
       </tr>
-    `).join("") || '<tr><td colspan="5" class="muted">No model calls in range.</td></tr>';
+    `).join("") || '<tr><td colspan="6" class="muted">No model calls in range.</td></tr>';
+    document.getElementById("usageWorkspaces").innerHTML = (d.by_workspace || []).map(w => `
+      <tr>
+        <td>${esc(w.workspace)}</td>
+        <td class="num">${Number(w.sessions) || 0}</td>
+        <td class="num">${Number(w.calls) || 0}</td>
+        <td class="num"><strong>${fmtTok(w.total_tokens)}</strong></td>
+        <td class="num" style="color:var(--good)"><strong>${fmtUSD(w.est_cost_usd)}</strong></td>
+      </tr>
+    `).join("") || '<tr><td colspan="5" class="muted">No workspace records in range.</td></tr>';
+    const accts = d.by_account || [];
+    const acctCard = document.getElementById("usageAccountsCard");
+    acctCard.hidden = accts.length === 0;
+    document.getElementById("usageAccounts").innerHTML = accts.map(a => `
+      <tr>
+        <td><strong>${esc(a.email)}</strong></td>
+        <td class="num">${Number(a.total_calls) || 0}</td>
+        <td class="num">${Number(a.share_pct || 0).toFixed(1)}%</td>
+        <td class="num">${Number(a.gemini_calls) || 0}</td>
+        <td class="num">${Number(a.claude_calls) || 0}</td>
+        <td class="num">${Number(a.failovers_out) || 0}</td>
+      </tr>
+    `).join("");
   }
 
   async function refreshTab(force) {
@@ -344,6 +506,9 @@
       if (state.tab === "pool") {
         state.pool = await callTool("get_pool_status", { refresh: !!force });
         renderPool();
+      } else if (state.tab === "sessions") {
+        state.sessions = await callTool("search_sessions", { query: state.sessQuery, surface: state.sessSurface, limit: 30 });
+        renderSessions();
       } else if (state.tab === "colab") {
         state.colab = await callTool("get_colab_status", { refresh: true });
         renderColab();
@@ -355,13 +520,73 @@
     } catch (e) { toast(e.message); }
   }
 
-  document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
+  const tabBtns = Array.from(document.querySelectorAll('[role="tab"]'));
+  function selectTab(btn) {
     state.tab = btn.dataset.tab;
-    document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
-    ["pool","colab","usage"].forEach(t => document.getElementById("tab-"+t).classList.toggle("hidden", t !== state.tab));
+    for (const b of tabBtns) {
+      const sel = b === btn;
+      b.setAttribute("aria-selected", sel ? "true" : "false");
+      b.toggleAttribute("focusgroupstart", sel);
+      document.getElementById("tab-" + b.dataset.tab).hidden = !sel;
+    }
+    btn.scrollIntoView({ block: "nearest", inline: "nearest" });
     refreshTab(false);
-  }));
+  }
+  tabBtns.forEach((btn, idx) => {
+    btn.addEventListener("click", () => selectTab(btn));
+    // Keyboard navigation fallback for browsers without native focusgroup support
+    btn.addEventListener("keydown", ev => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabBtns.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabBtns.length - 1;
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        tabBtns[nextIdx].focus();
+      }
+    });
+  });
+
   document.getElementById("btnRefresh").addEventListener("click", () => refreshTab(true));
+  document.getElementById("btnStrategy").addEventListener("click", async () => {
+    const sBtn = document.getElementById("btnStrategy");
+    const cur = sBtn.dataset.strategy || "drain";
+    const next = cur === "balanced" ? "drain" : "balanced";
+    sBtn.disabled = true;
+    try {
+      await callTool("set_strategy", { strategy: next });
+      sBtn.textContent = "Strategy: " + next;
+      sBtn.dataset.strategy = next;
+      if (state.pool) {
+        state.pool.strategy = next;
+        renderPool();
+      }
+      toast("Routing strategy → " + next);
+      if (state.tab === "pool") await refreshTab(false);
+    } catch (e) { toast(e.message); }
+    finally { sBtn.disabled = false; }
+  });
+
+  const sessForm = document.getElementById("sessForm");
+  const sessInput = document.getElementById("sessQuery");
+  sessInput.addEventListener("keydown", ev => {
+    if (ev.key === "Enter") {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      sessForm.requestSubmit();
+    }
+  });
+  sessForm.addEventListener("submit", ev => {
+    ev.preventDefault();
+    state.sessQuery = sessInput.value.trim();
+    state.sessSurface = document.getElementById("sessSurface").value;
+    refreshTab(false);
+  });
+  document.getElementById("sessSurface").addEventListener("change", () => {
+    state.sessSurface = document.getElementById("sessSurface").value;
+    refreshTab(false);
+  });
 
   document.body.addEventListener("click", async ev => {
     const sw = ev.target.closest("[data-switch]");
@@ -372,6 +597,41 @@
         toast("Switched to " + sw.dataset.switch);
         await refreshTab(false);
       } catch (e) { toast(e.message); }
+    }
+    const ho = ev.target.closest("[data-handoff]");
+    if (ho) {
+      const convId = ho.dataset.handoff;
+      const to = ho.dataset.to;
+      const from = ho.dataset.from;
+      const force = ho.dataset.confirmForce === "1";
+      ho.disabled = true;
+      try {
+        toast(`${force ? "Overwriting" : "Handoff"} ${convId.slice(0,8)} → ${to}…`);
+        await callTool("handoff_session", { conv_id: convId, from, to, force });
+        delete ho.dataset.confirmForce;
+        toast(`${force ? "Overwrote" : "Cloned"} ${convId.slice(0,8)} in ${to}!`);
+        await refreshTab(false);
+      } catch (e) {
+        if (!force && String(e.message || "").includes("already contains")) {
+          // Inline 2-step confirmation (sandboxed MCP App iframes often block window.confirm)
+          ho.dataset.confirmForce = "1";
+          const origLabel = ho.textContent;
+          ho.textContent = "Overwrite?";
+          ho.classList.add("danger");
+          toast(`Target (${to}) already has ${convId.slice(0,8)} — click Overwrite? to confirm`);
+          clearTimeout(ho._confirmT);
+          ho._confirmT = setTimeout(() => {
+            delete ho.dataset.confirmForce;
+            ho.textContent = origLabel;
+            ho.classList.remove("danger");
+          }, 6000);
+        } else {
+          delete ho.dataset.confirmForce;
+          toast(e.message);
+        }
+      } finally {
+        ho.disabled = false;
+      }
     }
     const stp = ev.target.closest("[data-stop]");
     if (stp) {
@@ -419,7 +679,7 @@
 
   // MCP Apps host handshake
   rpc("ui/initialize", {
-    appInfo: { name: "agy-pro", version: "0.1.4" },
+    appInfo: { name: "agy-pro", version: "0.1.6" },
     appCapabilities: {},
     protocolVersion: "2026-01-26"
   }).then(res => {

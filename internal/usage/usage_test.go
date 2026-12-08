@@ -164,3 +164,84 @@ func TestUsageScannerAggregatesModelsSessionsAndRanges(t *testing.T) {
 		t.Fatalf("unexpected FmtTokens formatting")
 	}
 }
+
+func TestCostEstimationCustomWindowsDispatchAndExports(t *testing.T) {
+	// 1. Pricing & FmtUSD
+	cost, saved := EstimateCallCost(CallRecord{
+		Model:     "claude-sonnet-5-5-high",
+		Input:     1_000_000, // $3.00
+		CacheRead: 2_000_000, // $0.60 (saved 2 * ($3.00 - $0.30) = $5.40)
+		Output:    500_000,   // $7.50
+	})
+	if cost < 11.09 || cost > 11.11 {
+		t.Fatalf("expected ~$11.10 cost, got %.4f", cost)
+	}
+	if saved < 5.39 || saved > 5.41 {
+		t.Fatalf("expected ~$5.40 cache saved, got %.4f", saved)
+	}
+	if got := FmtUSD(1234.56); got != "$1,234.56" {
+		t.Fatalf("FmtUSD(1234.56) = %q, want $1,234.56", got)
+	}
+
+	// 2. Custom window + 30d + Month scanning
+	tmp := t.TempDir()
+	convDir := filepath.Join(tmp, "conversations")
+	_ = os.MkdirAll(convDir, 0o700)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	id := "33333333-0000-4000-8000-000000000003"
+	db, err := sql.Open("sqlite", filepath.Join(convDir, id+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);`)
+	_, _ = db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);`)
+	tsNov20 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.Local).Unix()
+	tsDec05 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.Local).Unix()
+	tsDec15 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.Local).Unix()
+	_, _ = db.Exec(`INSERT INTO steps VALUES (1, ?), (2, ?), (3, ?)`, buildStepMeta(tsNov20), buildStepMeta(tsDec05), buildStepMeta(tsDec15))
+	_, _ = db.Exec(`INSERT INTO gen_metadata VALUES (0, ?), (1, ?), (2, ?)`,
+		buildGenMeta(1, "gemini-4-neon", 1_000_000, 100_000, 0, 0, 0),
+		buildGenMeta(2, "claude-opus-5-5-high", 200_000, 50_000, 0, 0, 0),
+		buildGenMeta(3, "gemini-3.8-flash-n", 500_000, 100_000, 0, 2_000_000, 0),
+	)
+	_ = db.Close()
+
+	sc := NewScanner(convDir, "")
+	repMonth := sc.Scan(RangeMonth, now)
+	if repMonth.Total.Calls != 2 || len(repMonth.Daily) != 15 {
+		t.Fatalf("expected 2 calls in December and 15 daily buckets, got calls=%d daily=%d", repMonth.Total.Calls, len(repMonth.Daily))
+	}
+	rep30d := sc.Scan(Range30Days, now)
+	if rep30d.Total.Calls != 3 || len(rep30d.Daily) != 30 {
+		t.Fatalf("expected 3 calls in 30d and 30 daily buckets, got calls=%d daily=%d", rep30d.Total.Calls, len(rep30d.Daily))
+	}
+	repCustom := sc.ScanWindow(Window{
+		Kind:  RangeCustom,
+		Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local),
+		Until: time.Date(2026, 12, 10, 0, 0, 0, 0, time.Local),
+		Label: "2026-12-01..2026-12-09",
+	}, now)
+	if repCustom.Total.Calls != 1 || repCustom.ByModel[0].Model != "claude-opus-5-5-high" || repCustom.Total.CostUSD <= 0 {
+		t.Fatalf("unexpected custom window report: %+v", repCustom)
+	}
+
+	// 3. Account dispatch ledger + Markdown/CSV exports
+	stateDir := filepath.Join(tmp, "state")
+	_ = os.MkdirAll(stateDir, 0o700)
+	AppendDispatchEvent(stateDir, DispatchEvent{TS: tsDec15, Email: "alice@gmail.com", Pool: "gemini", Model: "gemini-4-neon"})
+	AppendDispatchEvent(stateDir, DispatchEvent{TS: tsDec15 + 10, Email: "alice@gmail.com", Pool: "claude", Model: "claude-opus-5-5-high"})
+	AppendDispatchEvent(stateDir, DispatchEvent{TS: tsDec15 + 20, Email: "bob@gmail.com", Pool: "gemini", Model: "gemini-4-neon"})
+	accts := ScanAccountDispatch(stateDir, "", Window{Kind: RangeMonth}, now)
+	if len(accts) != 2 || accts[0].Email != "alice@gmail.com" || accts[0].GeminiCalls != 1 || accts[0].ClaudeCalls != 1 {
+		t.Fatalf("unexpected ScanAccountDispatch: %+v", accts)
+	}
+
+	md := FormatReportMarkdown(repMonth, accts, "Desktop + CLI", false)
+	if !strings.Contains(md, "Est. Equivalent API Value") || !strings.Contains(md, "alice@gmail.com") || !strings.Contains(md, "claude-opus-5-5-high") {
+		t.Fatalf("markdown export missing expected sections:\n%s", md)
+	}
+	csvOut, err := FormatReportCSV(repMonth, accts, false)
+	if err != nil || !strings.Contains(csvOut, "est_cost_usd") || !strings.Contains(csvOut, "model,") || !strings.Contains(csvOut, "account,alice@gmail.com") {
+		t.Fatalf("csv export unexpected (err=%v):\n%s", err, csvOut)
+	}
+}

@@ -514,3 +514,43 @@ func TestDashboardColabTabAndBurnAlert(t *testing.T) {
 		t.Fatalf("expected masked email in Colab tab view, got:\n%s", m.View())
 	}
 }
+
+func TestDashboardDualPoolVisualizationAndStrategyToggle(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	v := vault.New(filepath.Join(tmp, "pool"))
+	for _, em := range []string{"alice@gmail.com", "bob@gmail.com"} {
+		tok := filepath.Join(tmp, em+".tok")
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": em,
+			"token":          map[string]any{"access_token": "tok-" + em, "refresh_token": "ref-" + em, "expiry": "2030-01-01T00:00:00Z"},
+		})
+		_ = os.WriteFile(tok, raw, 0o600)
+		_, _ = v.ImportTokenFile(tok)
+	}
+	f := func(x float64) *float64 { return &x }
+	now := float64(time.Now().Unix())
+	_ = v.UpdateState(func(s *vault.State) {
+		s.Active = "alice@gmail.com"
+		s.Quotas["alice@gmail.com"] = &vault.Quota{H5Used: f(10), H5Rem: f(90), D7Used: f(20), D7Rem: f(80), C5Used: f(30), C5Rem: f(70), C7Used: f(40), C7Rem: f(60), At: now}
+		s.Quotas["bob@gmail.com"] = &vault.Quota{H5Used: f(0), H5Rem: f(100), D7Used: f(0), D7Rem: f(100), C5Used: f(0), C5Rem: f(100), C7Used: f(0), C7Rem: f(100), At: now}
+		s.PoolCooldowns["alice@gmail.com"] = map[string]*vault.Cooldown{
+			"claude": {Until: now + 600, Reason: "claude 429", At: now, Pool: "claude"},
+		}
+	})
+
+	m := newModel(v, "/usr/bin/true")
+	m.width = 110
+	view := m.View()
+	if !strings.Contains(view, "G 2/2") || !strings.Contains(view, "C 1/2") || !strings.Contains(view, "C❄") {
+		t.Fatalf("expected dual-pool ready counts and Claude pool cooldown indicator, got:\n%s", view)
+	}
+
+	// Press 'b' to toggle drain -> balanced live
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")})
+	m = next.(model)
+	if vault.EffectiveStrategy(v.LoadState()) != vault.StrategyBalanced || !strings.Contains(m.View(), "balanced") {
+		t.Fatalf("expected 'b' to switch strategy to balanced, got state=%q view:\n%s", v.LoadState().Strategy, m.View())
+	}
+}

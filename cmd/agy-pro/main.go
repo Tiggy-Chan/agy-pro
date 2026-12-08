@@ -314,10 +314,14 @@ func applyVerifiedQuota(st *vault.State, email string, q *vault.Quota, now float
 		if q.C7Reset > now {
 			resetSec = int(q.C7Reset - now)
 		}
+		router.MarkPoolCooldown(st, email, router.PoolClaude, resetSec, reason, now)
+		return "confirmed-" + kind
 	case "claude-5h":
 		if q.C5Reset > now {
 			resetSec = int(q.C5Reset - now)
 		}
+		router.MarkPoolCooldown(st, email, router.PoolClaude, resetSec, reason, now)
+		return "confirmed-" + kind
 	}
 	router.MarkCooldown(st, email, resetSec, reason, now)
 	return "confirmed-" + kind
@@ -424,6 +428,7 @@ func cmdStatus(v *vault.Vault, args []string) int {
 	if doReset {
 		_ = v.UpdateState(func(st *vault.State) {
 			st.Cooldowns = map[string]*vault.Cooldown{}
+			st.PoolCooldowns = map[string]map[string]*vault.Cooldown{}
 			for email, q := range st.Quotas {
 				if q != nil && ((q.H5Rem != nil && *q.H5Rem <= 0.5) ||
 					(q.D7Rem != nil && *q.D7Rem <= 0.5) ||
@@ -505,23 +510,41 @@ func cmdStatus(v *vault.Vault, args []string) int {
 
 	if asJSON {
 		type jsonRow struct {
-			Email     string          `json:"email"`
-			Active    bool            `json:"active"`
-			Available bool            `json:"available"`
-			Status    string          `json:"status"`
-			Quota     *vault.Quota    `json:"quota,omitempty"`
-			Cooldown  *vault.Cooldown `json:"cooldown,omitempty"`
+			Email           string                     `json:"email"`
+			Active          bool                       `json:"active"`
+			Available       bool                       `json:"available"`
+			Status          string                     `json:"status"`
+			GeminiAvailable bool                       `json:"gemini_available"`
+			GeminiStatus    string                     `json:"gemini_status"`
+			ClaudeAvailable bool                       `json:"claude_available"`
+			ClaudeStatus    string                     `json:"claude_status"`
+			Strategy        string                     `json:"strategy"`
+			Quota           *vault.Quota               `json:"quota,omitempty"`
+			Cooldown        *vault.Cooldown            `json:"cooldown,omitempty"`
+			PoolCooldowns   map[string]*vault.Cooldown `json:"pool_cooldowns,omitempty"`
 		}
+		strat := vault.EffectiveStrategy(st)
 		out := make([]jsonRow, 0, len(order))
 		for _, e := range order {
-			ok, why := router.AccountAvailability(e, st, quotas, now)
+			gOK, gWhy := router.AccountAvailabilityForPool(e, router.PoolGemini, st, quotas, now)
+			cOK, cWhy := router.AccountAvailabilityForPool(e, router.PoolClaude, st, quotas, now)
+			var pcd map[string]*vault.Cooldown
+			if st.PoolCooldowns != nil && len(st.PoolCooldowns[e]) > 0 {
+				pcd = st.PoolCooldowns[e]
+			}
 			out = append(out, jsonRow{
-				Email:     ui.DisplayEmail(e, masked),
-				Active:    e == active,
-				Available: ok,
-				Status:    why,
-				Quota:     quotas[e],
-				Cooldown:  st.Cooldowns[e],
+				Email:           ui.DisplayEmail(e, masked),
+				Active:          e == active,
+				Available:       gOK,
+				Status:          gWhy,
+				GeminiAvailable: gOK,
+				GeminiStatus:    gWhy,
+				ClaudeAvailable: cOK,
+				ClaudeStatus:    cWhy,
+				Strategy:        strat,
+				Quota:           quotas[e],
+				Cooldown:        st.Cooldowns[e],
+				PoolCooldowns:   pcd,
 			})
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -532,28 +555,26 @@ func cmdStatus(v *vault.Vault, args []string) int {
 
 	termW := ui.TerminalColumns(80)
 	cardW := termW
-	if cardW > 110 {
-		cardW = 110
+	if cardW > 112 {
+		cardW = 112
 	}
 	if cardW < 60 {
 		cardW = 60
 	}
 	innerW := cardW - 6
 
-	readyCount := 0
+	dp := router.SummarizeDualPool(order, st, quotas, now)
 	oldestAt := 0.0
 	for _, e := range order {
-		if ok, _ := router.AccountAvailability(e, st, quotas, now); ok {
-			readyCount++
-		}
 		if q := quotas[e]; q != nil && q.At > 0 && (oldestAt == 0 || q.At < oldestAt) {
 			oldestAt = q.At
 		}
 	}
 
 	// ---- Card Header ----
+	strat := vault.EffectiveStrategy(st)
 	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version)
-	meta := []string{ui.SHeadDim.Render("native"), ui.SDim.Render("drain")}
+	meta := []string{ui.SHeadDim.Render("native"), ui.SAccent.Render(strat)}
 	if st.ReservePct > 0 {
 		meta = append(meta, ui.SDim.Render(fmt.Sprintf("reserve %.0f%%", st.ReservePct)))
 	}
@@ -561,11 +582,28 @@ func cmdStatus(v *vault.Vault, args []string) int {
 	if oldestAt > 0 {
 		meta = append(meta, ui.SDim.Render(i18n.T("ui.hdr.quota_age", vault.FmtAge(oldestAt, now))))
 	}
-	readyText := ui.SGoodB.Render(fmt.Sprintf("%d/%d ready", readyCount, len(order)))
-	if readyCount == 0 {
-		readyText = ui.SRedB.Render(fmt.Sprintf("0/%d ready", len(order)))
+	gReadyStyle := ui.SGoodB
+	if dp.GeminiReady == 0 {
+		gReadyStyle = ui.SRedB
 	}
-	headLine := leftHead + "  " + strings.Join(meta, ui.SDim.Render(" · "))
+	cReadyStyle := ui.SGoodB
+	if dp.ClaudeReady == 0 {
+		cReadyStyle = ui.SRedB
+	}
+	readyText := gReadyStyle.Render(fmt.Sprintf("G %d/%d", dp.GeminiReady, dp.TotalAccounts)) +
+		ui.SDim.Render(" · ") +
+		cReadyStyle.Render(fmt.Sprintf("C %d/%d", dp.ClaudeReady, dp.TotalAccounts))
+	for len(meta) > 0 {
+		cand := leftHead + "  " + strings.Join(meta, ui.SDim.Render(" · "))
+		if lipgloss.Width(cand)+lipgloss.Width(readyText)+2 <= innerW {
+			break
+		}
+		meta = meta[:len(meta)-1]
+	}
+	headLine := leftHead
+	if len(meta) > 0 {
+		headLine += "  " + strings.Join(meta, ui.SDim.Render(" · "))
+	}
 	if gap := innerW - lipgloss.Width(headLine) - lipgloss.Width(readyText); gap > 1 {
 		headLine += strings.Repeat(" ", gap) + readyText
 	} else {
@@ -584,8 +622,12 @@ func cmdStatus(v *vault.Vault, args []string) int {
 	for _, e := range order {
 		isActive := e == active
 		q := quotas[e]
-		ok, _ := router.AccountAvailability(e, st, quotas, now)
-		kind := router.StatusKind(e, st, quotas, now)
+		gOK, _ := router.AccountAvailabilityForPool(e, router.PoolGemini, st, quotas, now)
+		cOK, _ := router.AccountAvailabilityForPool(e, router.PoolClaude, st, quotas, now)
+		gKind := router.PoolStatusKind(e, router.PoolGemini, st, quotas, now)
+		cKind := router.PoolStatusKind(e, router.PoolClaude, st, quotas, now)
+		gCDRem, _ := router.PoolCooldownRemaining(e, router.PoolGemini, st, now)
+		cCDRem, _ := router.PoolCooldownRemaining(e, router.PoolClaude, st, now)
 
 		dot := ui.SDim.Render("○")
 		if isActive {
@@ -595,7 +637,7 @@ func cmdStatus(v *vault.Vault, args []string) int {
 		emailCell := shownEmail
 		if isActive {
 			emailCell = ui.SBold.Render(shownEmail)
-		} else if !ok {
+		} else if !gOK && !cOK {
 			emailCell = ui.SDim.Render(shownEmail)
 		}
 
@@ -612,14 +654,27 @@ func cmdStatus(v *vault.Vault, args []string) int {
 			g7 = ui.RenderBar(nil, barW)
 			claude = ui.SDim.Render("-/-")
 		}
+		if cCDRem > 0 {
+			claude = ui.SAmber.Render("❄" + vault.FmtDuration(cCDRem))
+		}
 
-		stBadge := statusBadge(isActive, ok, kind, q, st.ReservePct)
-		if !ok && showReset && kind == "7d" && q != nil && q.D7Reset > 0 {
-			stBadge += " " + ui.SDim.Render(vault.FmtLocalTime(q.D7Reset))
-		} else if !ok && showReset && kind == "cooling" {
-			if cd := st.Cooldowns[e]; cd != nil && cd.Until > now {
-				stBadge += " " + ui.SDim.Render("("+vault.FmtDuration(cd.Until-now)+")")
+		stBadge := statusBadge(isActive, gOK, gKind, q, st.ReservePct)
+		if gOK && !cOK {
+			if cCDRem > 0 {
+				stBadge += " " + ui.SAmber.Render("C❄"+vault.FmtDuration(cCDRem))
+			} else if cKind == "7d" || cKind == "5h" {
+				stBadge += " " + ui.SAmber.Render("C·"+strings.ToUpper(cKind))
 			}
+		} else if !gOK && cOK {
+			if gCDRem > 0 {
+				stBadge = ui.BadgeCooling.Render("G❄"+vault.FmtDuration(gCDRem)) + " " + ui.SGood.Render("C✓")
+			} else {
+				stBadge += " " + ui.SGood.Render("C✓")
+			}
+		} else if !gOK && showReset && gKind == "7d" && q != nil && q.D7Reset > 0 {
+			stBadge += " " + ui.SDim.Render(vault.FmtLocalTime(q.D7Reset))
+		} else if !gOK && showReset && gKind == "cooling" && gCDRem > 0 {
+			stBadge += " " + ui.SDim.Render("("+vault.FmtDuration(gCDRem)+")")
 		}
 
 		if compact {
@@ -631,6 +686,28 @@ func cmdStatus(v *vault.Vault, args []string) int {
 
 	var body strings.Builder
 	body.WriteString(headLine + "\n")
+	body.WriteString(ui.Hairline(innerW) + "\n")
+	// Dual-pool aggregate capacity strip
+	gSumLine := ui.SHeadDim.Render("Gemini ") + gReadyStyle.Render(fmt.Sprintf("%d/%d", dp.GeminiReady, dp.TotalAccounts))
+	if dp.GeminiKnown > 0 {
+		gSumLine += ui.SDim.Render(fmt.Sprintf(" (5h Σ%.0f%% · 7d Σ%.0f%%)", dp.Gemini5hSum, dp.Gemini7dSum))
+	}
+	if dp.GeminiCooling > 0 {
+		gSumLine += " " + ui.SAmber.Render(fmt.Sprintf("❄%d", dp.GeminiCooling))
+	}
+	cSumLine := ui.SHeadDim.Render("Claude ") + cReadyStyle.Render(fmt.Sprintf("%d/%d", dp.ClaudeReady, dp.TotalAccounts))
+	if dp.ClaudeKnown > 0 {
+		cSumLine += ui.SDim.Render(fmt.Sprintf(" (5h Σ%.0f%% · 7d Σ%.0f%%)", dp.Claude5hSum, dp.Claude7dSum))
+	}
+	if dp.ClaudeCooling > 0 {
+		cSumLine += " " + ui.SAmber.Render(fmt.Sprintf("❄%d", dp.ClaudeCooling))
+	}
+	dualOneLine := "  " + gSumLine + ui.SDim.Render("   │   ") + cSumLine
+	if lipgloss.Width(dualOneLine) <= innerW {
+		body.WriteString(dualOneLine + "\n")
+	} else {
+		body.WriteString("  " + gSumLine + "\n  " + cSumLine + "\n")
+	}
 	body.WriteString(ui.Hairline(innerW) + "\n")
 	if compact {
 		headers := []string{"", "ACCOUNT", "G·5H", "G·7D", "STATUS"}
@@ -664,34 +741,81 @@ func cmdStatus(v *vault.Vault, args []string) int {
 	return 0
 }
 
-func cmdUsage(args []string) int {
+func parseUsageDateFlag(raw string, endOfDay bool) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	t, err := time.ParseInLocation("2006-01-02", s, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid date %q (expected YYYY-MM-DD)", raw)
+	}
+	if endOfDay {
+		return t.AddDate(0, 0, 1), nil
+	}
+	return t, nil
+}
+
+func cmdUsage(v *vault.Vault, args []string) int {
 	rk := usage.RangeToday
 	explicitRange := false
 	asJSON := false
 	byWorkspace := false
+	byAccount := false
+	maskFlag := false
 	surfaceMode := sessions.SurfaceAll
-	for _, a := range args {
-		switch a {
-		case "--today", "-1":
+	var fromStr, toStr, exportFmt, outPath string
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--today" || a == "-1":
 			rk = usage.RangeToday
 			explicitRange = true
-		case "--7d", "--week", "-7":
+		case a == "--7d" || a == "--week" || a == "-7":
 			rk = usage.Range7Days
 			explicitRange = true
-		case "--all", "-a":
+		case a == "--30d" || a == "-30":
+			rk = usage.Range30Days
+			explicitRange = true
+		case a == "--month" || a == "-m":
+			rk = usage.RangeMonth
+			explicitRange = true
+		case a == "--all" || a == "-a":
 			rk = usage.RangeAll
 			explicitRange = true
-		case "--by-workspace", "--workspace", "-w":
+		case a == "--from" && i+1 < len(args):
+			fromStr = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--from="):
+			fromStr = strings.TrimPrefix(a, "--from=")
+		case a == "--to" && i+1 < len(args):
+			toStr = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--to="):
+			toStr = strings.TrimPrefix(a, "--to=")
+		case a == "--by-workspace" || a == "--workspace" || a == "-w":
 			byWorkspace = true
-		case "--desktop", "--app":
+		case a == "--by-account" || a == "--account":
+			byAccount = true
+		case a == "--mask":
+			maskFlag = true
+		case a == "--export" && i+1 < len(args):
+			exportFmt = strings.ToLower(strings.TrimSpace(args[i+1]))
+			i++
+		case strings.HasPrefix(a, "--export="):
+			exportFmt = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--export=")))
+		case (a == "-o" || a == "--out") && i+1 < len(args):
+			outPath = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(a, "--out="):
+			outPath = strings.TrimSpace(strings.TrimPrefix(a, "--out="))
+		case a == "--desktop" || a == "--app":
 			surfaceMode = sessions.SurfaceDesktop
-		case "--cli":
+		case a == "--cli":
 			surfaceMode = sessions.SurfaceCLI
-		case "--all-surfaces":
+		case a == "--all-surfaces":
 			surfaceMode = sessions.SurfaceAll
-		case "--json":
+		case a == "--json":
 			asJSON = true
-		case "-h", "--help":
+		case a == "-h" || a == "--help":
 			fmt.Println(i18n.T("usage.cli.usage"))
 			return 0
 		default:
@@ -700,49 +824,147 @@ func cmdUsage(args []string) int {
 		}
 	}
 
-	scanRange := func(r usage.RangeKind, now time.Time) usage.Report {
+	if outPath != "" && exportFmt == "" && !asJSON {
+		switch strings.ToLower(filepath.Ext(outPath)) {
+		case ".md", ".markdown":
+			exportFmt = "md"
+		case ".csv":
+			exportFmt = "csv"
+		case ".json":
+			exportFmt = "json"
+		default:
+			fmt.Fprintf(os.Stderr, "%s -o/--out requires --export <md|csv|json> (or a .md/.csv/.json file extension)\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+			return 2
+		}
+	}
+	if exportFmt != "" && exportFmt != "md" && exportFmt != "markdown" && exportFmt != "csv" && exportFmt != "json" {
+		fmt.Fprintf(os.Stderr, "%s unsupported --export format %q (expected md, csv, or json)\n", ui.SRedB.Render(i18n.T("common.error_prefix")), exportFmt)
+		return 2
+	}
+	if exportFmt == "json" {
+		asJSON = true
+	}
+
+	win := usage.Window{Kind: rk}
+	if fromStr != "" || toStr != "" {
+		win.Kind = usage.RangeCustom
+		rk = usage.RangeCustom
+		explicitRange = true
+		if fromStr != "" {
+			t, err := parseUsageDateFlag(fromStr, false)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+				return 2
+			}
+			win.Since = t
+		}
+		if toStr != "" {
+			t, err := parseUsageDateFlag(toStr, true)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+				return 2
+			}
+			win.Until = t
+		}
+		if !win.Since.IsZero() && !win.Until.IsZero() && !win.Since.Before(win.Until) {
+			fmt.Fprintf(os.Stderr, "%s --from must be on or before --to\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+			return 2
+		}
+		switch {
+		case fromStr != "" && toStr != "":
+			win.Label = fromStr + ".." + toStr
+		case fromStr != "":
+			win.Label = fromStr + "..now"
+		default:
+			win.Label = ".." + toStr
+		}
+	}
+
+	masked := maskFlag || ui.MaskEnabled()
+	scanWin := func(w usage.Window, now time.Time) usage.Report {
 		switch surfaceMode {
 		case sessions.SurfaceDesktop:
-			return usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).Scan(r, now)
+			return usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).ScanWindow(w, now)
 		case sessions.SurfaceCLI:
-			return usage.NewScanner("", "").Scan(r, now)
+			return usage.NewScanner("", "").ScanWindow(w, now)
 		default:
-			cliRep := usage.NewScanner("", "").Scan(r, now)
+			cliRep := usage.NewScanner("", "").ScanWindow(w, now)
 			if _, err := os.Stat(usage.DesktopConversationsDir()); err == nil {
-				deskRep := usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).Scan(r, now)
-				return usage.MergeReports(r, cliRep, deskRep)
+				deskRep := usage.NewScanner(usage.DesktopConversationsDir(), usage.DesktopSummaryDBPath()).ScanWindow(w, now)
+				return usage.MergeReports(w.Kind, cliRep, deskRep)
 			}
 			return cliRep
 		}
 	}
 	now := time.Now()
-	rep := scanRange(rk, now)
-	if !explicitRange && rk == usage.RangeToday && rep.Total.Calls == 0 {
+	rep := scanWin(win, now)
+	if !explicitRange && win.Kind == usage.RangeToday && rep.Total.Calls == 0 {
 		rk = usage.Range7Days
-		rep = scanRange(rk, now)
+		win = usage.Window{Kind: rk}
+		rep = scanWin(win, now)
+	}
+	var acctRows []usage.AccountDispatchRow
+	if v != nil {
+		acctRows = usage.ScanAccountDispatch(v.StateDir, v.LogsDir, win, now)
+	}
+
+	surfaceLabel := "Desktop + CLI"
+	if surfaceMode == sessions.SurfaceDesktop {
+		surfaceLabel = "Desktop"
+	} else if surfaceMode == sessions.SurfaceCLI {
+		surfaceLabel = "CLI"
+	}
+
+	writeExport := func(content string) int {
+		if outPath == "" || outPath == "-" {
+			_, _ = os.Stdout.WriteString(content)
+			return 0
+		}
+		if err := vault.AtomicWriteFile(outPath, []byte(content), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+			return 1
+		}
+		fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("usage.cli.exported", outPath, rep.WindowLabel(), usage.FmtUSD(rep.Total.CostUSD)))
+		return 0
+	}
+
+	if exportFmt == "md" || exportFmt == "markdown" {
+		return writeExport(usage.FormatReportMarkdown(rep, acctRows, surfaceLabel, masked))
+	}
+	if exportFmt == "csv" {
+		csvStr, err := usage.FormatReportCSV(rep, acctRows, masked)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+			return 1
+		}
+		return writeExport(csvStr)
 	}
 
 	if asJSON {
 		type jsonBucket struct {
-			Calls      int     `json:"calls"`
-			Total      int64   `json:"total_tokens"`
-			Input      int64   `json:"input_tokens"`
-			CacheRead  int64   `json:"cache_read_tokens"`
-			CacheWrite int64   `json:"cache_write_tokens"`
-			CacheHit   float64 `json:"cache_hit_pct"`
-			Output     int64   `json:"output_tokens"`
-			Thinking   int64   `json:"thinking_tokens"`
+			Calls         int     `json:"calls"`
+			Total         int64   `json:"total_tokens"`
+			Input         int64   `json:"input_tokens"`
+			CacheRead     int64   `json:"cache_read_tokens"`
+			CacheWrite    int64   `json:"cache_write_tokens"`
+			CacheHit      float64 `json:"cache_hit_pct"`
+			Output        int64   `json:"output_tokens"`
+			Thinking      int64   `json:"thinking_tokens"`
+			EstCostUSD    float64 `json:"est_cost_usd"`
+			CacheSavedUSD float64 `json:"cache_saved_usd"`
 		}
 		toJB := func(s usage.BucketStats) jsonBucket {
 			return jsonBucket{
-				Calls:      s.Calls,
-				Total:      s.TotalTokens(),
-				Input:      s.Input,
-				CacheRead:  s.CacheRead,
-				CacheWrite: s.CacheWrite,
-				CacheHit:   s.CacheHitPct(),
-				Output:     s.Output,
-				Thinking:   s.Thinking,
+				Calls:         s.Calls,
+				Total:         s.TotalTokens(),
+				Input:         s.Input,
+				CacheRead:     s.CacheRead,
+				CacheWrite:    s.CacheWrite,
+				CacheHit:      s.CacheHitPct(),
+				Output:        s.Output,
+				Thinking:      s.Thinking,
+				EstCostUSD:    s.CostUSD,
+				CacheSavedUSD: s.CacheSavedUSD,
 			}
 		}
 		type jsonModel struct {
@@ -771,44 +993,56 @@ func cmdUsage(args []string) int {
 		for _, wr := range rep.ByWorkspace {
 			wsList = append(wsList, jsonWorkspace{Workspace: wr.Workspace, Sessions: wr.Sessions, Stats: toJB(wr.Stats)})
 		}
-		rangeCode := "all"
-		if rk == usage.RangeToday {
-			rangeCode = "today"
-		} else if rk == usage.Range7Days {
-			rangeCode = "7d"
+		acctOut := make([]usage.AccountDispatchRow, 0, len(acctRows))
+		for _, a := range acctRows {
+			cp := a
+			cp.Email = ui.DisplayEmail(cp.Email, masked)
+			acctOut = append(acctOut, cp)
 		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{
-			"range":           rangeCode,
+		payload := map[string]any{
+			"range":           rk.Code(),
+			"window_label":    rep.WindowLabel(),
+			"surfaces":        surfaceLabel,
 			"total":           toJB(rep.Total),
+			"est_cost_usd":    rep.Total.CostUSD,
+			"cache_saved_usd": rep.Total.CacheSavedUSD,
 			"active_sessions": rep.ActiveConvs,
 			"by_model":        models,
 			"by_session":      sessList,
 			"by_workspace":    wsList,
+			"by_account":      acctOut,
 			"daily":           rep.Daily,
 			"scanned_dbs":     rep.ScannedDBs,
 			"elapsed_ms":      rep.ElapsedMs,
-		})
-		return 0
+		}
+		rawJSON, err := json.MarshalIndent(payload, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+			return 1
+		}
+		return writeExport(string(rawJSON) + "\n")
 	}
 
 	termW := ui.TerminalColumns(80)
 	cardW := termW
-	if cardW > 110 {
-		cardW = 110
+	if cardW > 114 {
+		cardW = 114
 	}
 	if cardW < 60 {
 		cardW = 60
 	}
 	innerW := cardW - 6
 
-	rangePills := make([]string, 0, 3)
-	for _, opt := range []usage.RangeKind{usage.RangeToday, usage.Range7Days, usage.RangeAll} {
-		if opt == rk {
-			rangePills = append(rangePills, ui.SAccentB.Render("["+opt.Label()+"]"))
-		} else {
-			rangePills = append(rangePills, ui.SDim.Render(opt.Label()))
+	rangePills := make([]string, 0, 5)
+	if rk == usage.RangeCustom {
+		rangePills = append(rangePills, ui.SAccentB.Render("["+rep.WindowLabel()+"]"))
+	} else {
+		for _, opt := range []usage.RangeKind{usage.RangeToday, usage.Range7Days, usage.Range30Days, usage.RangeMonth, usage.RangeAll} {
+			if opt == rk {
+				rangePills = append(rangePills, ui.SAccentB.Render("["+opt.Label()+"]"))
+			} else {
+				rangePills = append(rangePills, ui.SDim.Render(opt.Label()))
+			}
 		}
 	}
 	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version+" · usage")
@@ -825,7 +1059,7 @@ func cmdUsage(args []string) int {
 	body.WriteString(ui.Hairline(innerW) + "\n")
 
 	if rep.Total.Calls == 0 {
-		body.WriteString("\n  " + ui.SAmber.Render(i18n.T("usage.cli.empty", rk.Label())) + "\n")
+		body.WriteString("\n  " + ui.SAmber.Render(i18n.T("usage.cli.empty", rep.WindowLabel())) + "\n")
 	} else {
 		tot := rep.Total
 		kpi1 := ui.SHeadDim.Render(i18n.T("usage.kpi.total")) + ui.SBold.Render(usage.FmtTokens(tot.TotalTokens())) +
@@ -847,8 +1081,13 @@ func cmdUsage(args []string) int {
 			" " + hitStyle.Render(fmt.Sprintf("%.1f%%", hitPct)) +
 			ui.SDim.Render(i18n.T("usage.kpi.output")) + outInfo
 
+		kpiCost := ui.SHeadDim.Render(i18n.T("usage.kpi.est_value")) +
+			ui.SGoodB.Render(usage.FmtUSD(tot.CostUSD)) +
+			ui.SDim.Render(i18n.T("usage.kpi.cache_saved", usage.FmtUSD(tot.CacheSavedUSD)))
+
 		body.WriteString("  " + kpi1 + "\n")
 		body.WriteString("  " + kpi2 + "\n")
+		body.WriteString("  " + kpiCost + "\n")
 		if spark, peakTok, peakDate := usage.RenderSparkline(rep.Daily); peakTok > 0 && len(rep.Daily) > 0 {
 			span := rep.Daily[0].Date + ".." + rep.Daily[len(rep.Daily)-1].Date
 			trendLine := ui.SHeadDim.Render(i18n.T("usage.trend", len(rep.Daily))) +
@@ -861,7 +1100,7 @@ func cmdUsage(args []string) int {
 		displayModels := usage.RollupModels(rep.ByModel, 6, func(n int) string {
 			return i18n.T("usage.other_models", n)
 		})
-		compact := innerW < 88
+		compact := innerW < 92
 		barW := 6
 		if compact {
 			barW = 4
@@ -883,37 +1122,61 @@ func cmdUsage(args []string) int {
 			crCell := ui.SDim.Render(usage.FmtTokens(mr.Stats.CacheRead))
 			hitCell := ui.SGood.Render(fmt.Sprintf("%.0f%%", mr.Stats.CacheHitPct()))
 			outCell := usage.FmtTokens(mr.Stats.Output)
+			valCell := ui.SGood.Render(usage.FmtUSD(mr.Stats.CostUSD))
 			shareCell := ui.RenderShareBar(share, barW)
 			if compact {
-				mRows = append(mRows, []string{nameCell, callsCell, totCell, outCell, shareCell})
+				mRows = append(mRows, []string{nameCell, callsCell, totCell, valCell, shareCell})
 			} else {
-				mRows = append(mRows, []string{nameCell, callsCell, totCell, inCell, crCell, hitCell, outCell, shareCell})
+				mRows = append(mRows, []string{nameCell, callsCell, totCell, inCell, crCell, hitCell, outCell, valCell, shareCell})
 			}
 		}
 		if compact {
 			body.WriteString(ui.RenderTable(
-				[]string{"MODEL", "CALLS", "TOTAL", "OUTPUT", "SHARE"},
+				[]string{"MODEL", "CALLS", "TOTAL", "EST.USD", "SHARE"},
 				mRows,
 				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignLeft},
 				innerW, 0,
 			))
 		} else {
 			body.WriteString(ui.RenderTable(
-				[]string{"MODEL", "CALLS", "TOTAL", "INPUT", "CACHE", "HIT%", "OUTPUT", "SHARE"},
+				[]string{"MODEL", "CALLS", "TOTAL", "INPUT", "CACHE", "HIT%", "OUTPUT", "EST.USD", "SHARE"},
 				mRows,
-				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignLeft},
+				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignLeft},
 				innerW, 0,
 			))
 		}
 		body.WriteByte('\n')
 
-		if byWorkspace && len(rep.ByWorkspace) > 0 {
+		if byAccount {
+			body.WriteString(ui.Hairline(innerW) + "\n")
+			if len(acctRows) == 0 {
+				body.WriteString("  " + ui.SDim.Render(i18n.T("usage.cli.no_account_dispatch")) + "\n")
+			} else {
+				var aRows [][]string
+				for _, a := range acctRows {
+					aRows = append(aRows, []string{
+						ui.SBold.Render(ui.DisplayEmail(a.Email, masked)),
+						ui.SBold.Render(fmt.Sprintf("%d", a.TotalCalls)),
+						ui.SGood.Render(fmt.Sprintf("%.1f%%", a.SharePct)),
+						ui.SDim.Render(fmt.Sprintf("%d", a.GeminiCalls)),
+						ui.SDim.Render(fmt.Sprintf("%d", a.ClaudeCalls)),
+						ui.SAmber.Render(fmt.Sprintf("%d", a.FailoversOut)),
+					})
+				}
+				body.WriteString(ui.RenderTable(
+					[]string{"ACCOUNT (SEAMLESS)", "CALLS", "SHARE", "GEMINI", "CLAUDE", "429 SWAPS"},
+					aRows,
+					[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight},
+					innerW, 0,
+				))
+			}
+		} else if byWorkspace && len(rep.ByWorkspace) > 0 {
 			body.WriteString(ui.Hairline(innerW) + "\n")
 			maxW := 8
 			if len(rep.ByWorkspace) < maxW {
 				maxW = len(rep.ByWorkspace)
 			}
-			wsMaxW := innerW - 42
+			wsMaxW := innerW - 50
 			if wsMaxW < 18 {
 				wsMaxW = 18
 			}
@@ -926,11 +1189,11 @@ func cmdUsage(args []string) int {
 					ui.SDim.Render(i18n.T("usage.calls_short", wr.Stats.Calls)),
 					ui.SBold.Render(usage.FmtTokens(wr.Stats.TotalTokens())),
 					ui.SGood.Render(fmt.Sprintf("%.0f%%", wr.Stats.CacheHitPct())),
-					ui.SDim.Render(usage.FmtTokens(wr.Stats.Output)),
+					ui.SGood.Render(usage.FmtUSD(wr.Stats.CostUSD)),
 				})
 			}
 			body.WriteString(ui.RenderTable(
-				[]string{"WORKSPACE", "SESS", "CALLS", "TOTAL", "HIT%", "OUTPUT"},
+				[]string{"WORKSPACE", "SESS", "CALLS", "TOTAL", "HIT%", "EST.USD"},
 				wRows,
 				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight},
 				innerW, 0,
@@ -941,7 +1204,7 @@ func cmdUsage(args []string) int {
 			if len(rep.BySession) < maxSess {
 				maxSess = len(rep.BySession)
 			}
-			titleMaxW := innerW - 38
+			titleMaxW := innerW - 46
 			if titleMaxW < 18 {
 				titleMaxW = 18
 			}
@@ -953,11 +1216,11 @@ func cmdUsage(args []string) int {
 					ui.SDim.Render(i18n.T("usage.calls_short", sr.Stats.Calls)),
 					ui.SBold.Render(usage.FmtTokens(sr.Stats.TotalTokens())),
 					ui.SGood.Render(fmt.Sprintf("%.0f%%", sr.Stats.CacheHitPct())),
-					ui.SDim.Render(usage.FmtTokens(sr.Stats.Output)),
+					ui.SGood.Render(usage.FmtUSD(sr.Stats.CostUSD)),
 				})
 			}
 			body.WriteString(ui.RenderTable(
-				[]string{"TOP SESSIONS", "CALLS", "TOTAL", "HIT%", "OUTPUT"},
+				[]string{"TOP SESSIONS", "CALLS", "TOTAL", "HIT%", "EST.USD"},
 				sRows,
 				[]ui.Align{ui.AlignLeft, ui.AlignRight, ui.AlignRight, ui.AlignRight, ui.AlignRight},
 				innerW, 0,
@@ -967,8 +1230,9 @@ func cmdUsage(args []string) int {
 
 	fmt.Println(ui.RenderCard(body.String(), cardW, ui.ColorRule))
 	hints := []string{
-		ui.KeyHint("agy-pro usage --today|--7d|--all", i18n.T("usage.cli.hint_range")),
-		ui.KeyHint("agy-pro ui", i18n.T("status.hint.ui")),
+		ui.KeyHint("agy-pro usage --month|--30d|--from YYYY-MM-DD", i18n.T("usage.cli.hint_range")),
+		ui.KeyHint("--export md|csv", i18n.T("usage.cli.hint_export")),
+		ui.KeyHint("-w / --by-account", i18n.T("usage.cli.hint_dim")),
 	}
 	fmt.Println("  " + strings.Join(hints, ui.SDim.Render("  ·  ")))
 	return 0
@@ -1014,6 +1278,10 @@ func cmdUI(v *vault.Vault, args []string) int {
 func cmdConfig(v *vault.Vault, args []string) int {
 	st := v.LoadState()
 	if len(args) == 0 {
+		fmt.Printf("%s      %s  %s\n",
+			ui.SHeadDim.Render("strategy"),
+			ui.SBold.Render(vault.EffectiveStrategy(st)),
+			ui.SDim.Render(i18n.T("config.desc.strategy")))
 		fmt.Printf("%s       %s  %s\n",
 			ui.SHeadDim.Render("reserve"),
 			ui.SBold.Render(fmt.Sprintf("%.0f%%", st.ReservePct)),
@@ -1050,6 +1318,22 @@ func cmdConfig(v *vault.Vault, args []string) int {
 			ui.SHeadDim.Render("lang"),
 			ui.SBold.Render(i18n.DisplayPref(st.Language)),
 			ui.SDim.Render(i18n.T("config.desc.lang")))
+		return 0
+	}
+	if args[0] == "strategy" && len(args) == 2 {
+		norm, ok := vault.NormalizeStrategy(args[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("config.err.strategy"))
+			return 2
+		}
+		_ = v.UpdateState(func(s *vault.State) {
+			s.Strategy = norm
+		})
+		if norm == vault.StrategyBalanced {
+			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.strategy_balanced"))
+		} else {
+			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.strategy_drain"))
+		}
 		return 0
 	}
 	if args[0] == "reserve" && len(args) == 2 {
@@ -1307,6 +1591,7 @@ func cmdUse(v *vault.Vault, args []string) int {
 		s.Active = email
 		s.Order = order
 		delete(s.Cooldowns, email)
+		delete(s.PoolCooldowns, email)
 	})
 	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("use.ok", ui.SBold.Render(email)))
 	return 0
@@ -1397,6 +1682,7 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 	envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.home"), ui.SDim.Render(homeVal)))
 	envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.model"), ui.SDim.Render(i18n.T("doctor.model_native"))))
 
+	envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.strategy"), ui.SDim.Render(vault.EffectiveStrategy(st))))
 	envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.reserve"), ui.SDim.Render(i18n.T("doctor.reserve_val", st.ReservePct))))
 	if compactEnv != "" {
 		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.compact"), ui.SDim.Render(compactEnv+" ("+vault.AutoCompactEnvKey+")")))
@@ -1652,7 +1938,7 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 		})
 	} else {
 		oldActive := st.Active
-		picked, reason := router.PickDrainWithReserve(order, st, quotas, opts.forceNext, reservePct, now)
+		picked, reason := router.Pick(order, st, quotas, opts.forceNext, reservePct, now)
 		if picked == "" {
 			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), reason)
 			return 2
@@ -1693,7 +1979,7 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 		now = float64(time.Now().UnixNano()) / 1e9
 		quotas = quota.Effective(st, now)
 		if opts.explicitAccount == "" {
-			picked, reason := router.PickDrainWithReserve(order, st, quotas, false, reservePct, now)
+			picked, reason := router.Pick(order, st, quotas, false, reservePct, now)
 			if picked == "" {
 				fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), reason)
 				return 2
@@ -1759,6 +2045,13 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 			Provider: seamlessProvider,
 			LogPath:  seamlessLog,
 			TempDir:  v.StateDir,
+			OnDispatch: func(email, pool, model string) {
+				usage.AppendDispatchEvent(v.StateDir, usage.DispatchEvent{
+					Email: email,
+					Pool:  pool,
+					Model: model,
+				})
+			},
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), i18n.T("run.seamless_start_err", err))
@@ -1983,7 +2276,7 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 			return 2
 		}
 
-		nextEmail, msg := router.PickDrainWithReserve(order, st, quotas, true, reservePct, now)
+		nextEmail, msg := router.Pick(order, st, quotas, true, reservePct, now)
 		if nextEmail == "" || nextEmail == currentEmail {
 			fmt.Fprintf(os.Stderr, "\n%s %s %s: %s\n", ui.SRedB.Render("✗"), oldEmail, kindLabel, msg)
 			return 2
@@ -2218,7 +2511,7 @@ func runCLI(argv []string, stateDir string) int {
 	case "plugin":
 		return cmdPlugin(rest)
 	case "usage":
-		return cmdUsage(rest)
+		return cmdUsage(v, rest)
 	case "resume":
 		return cmdResume(v, rest)
 	case "search":
@@ -2246,7 +2539,7 @@ func runCLI(argv []string, stateDir string) int {
 		if old == "" {
 			old = i18n.T("common.none")
 		}
-		nxt, msg := router.PickDrainWithReserve(order, st, quotas, true, st.ReservePct, now)
+		nxt, msg := router.Pick(order, st, quotas, true, st.ReservePct, now)
 		if nxt == "" {
 			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), msg)
 			return 2

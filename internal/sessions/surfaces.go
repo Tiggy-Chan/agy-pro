@@ -43,17 +43,36 @@ func SurfaceTargets(mode string) []SurfaceTarget {
 	return surfaceTargetsWithDirs(mode, vault.AgyDir(), vault.DesktopDir())
 }
 
+// IsSafeConvID verifies that id is a single, non-traversing path component suitable
+// for joining under conversations/, brain/, and presence/.
+func IsSafeConvID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	if strings.TrimSpace(id) != id {
+		return false
+	}
+	if strings.ContainsAny(id, "/\\\x00") {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
 func surfaceTargetsWithDirs(mode, cliDir, desktopDir string) []SurfaceTarget {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case SurfaceDesktop, "app":
 		return []SurfaceTarget{{Name: SurfaceDesktop, Dir: desktopDir}}
 	case SurfaceAll:
 		var out []SurfaceTarget
-		if _, err := os.Stat(cliDir); err == nil {
+		cliInfo, cliErr := os.Stat(cliDir)
+		if cliErr == nil {
 			out = append(out, SurfaceTarget{Name: SurfaceCLI, Dir: cliDir})
 		}
-		if _, err := os.Stat(desktopDir); err == nil {
-			out = append(out, SurfaceTarget{Name: SurfaceDesktop, Dir: desktopDir})
+		if deskInfo, deskErr := os.Stat(desktopDir); deskErr == nil {
+			// Avoid double-counting when cliDir and desktopDir resolve to the same directory (e.g. symlink).
+			if cliErr != nil || !os.SameFile(cliInfo, deskInfo) {
+				out = append(out, SurfaceTarget{Name: SurfaceDesktop, Dir: desktopDir})
+			}
 		}
 		if len(out) == 0 {
 			out = append(out, SurfaceTarget{Name: SurfaceCLI, Dir: cliDir})
@@ -68,7 +87,7 @@ func surfaceTargetsWithDirs(mode, cliDir, desktopDir string) []SurfaceTarget {
 // Official Antigravity cross-indexes CLI and Desktop summaries into both conversation_summaries.db
 // files, so this check determines which surface truly holds the conversation's files on disk.
 func HasLocalConvStore(agyDir, convID string) bool {
-	if strings.TrimSpace(agyDir) == "" || strings.TrimSpace(convID) == "" {
+	if strings.TrimSpace(agyDir) == "" || !IsSafeConvID(convID) {
 		return false
 	}
 	for _, suf := range []string{".db", ".pb"} {
@@ -127,15 +146,16 @@ func searchFullTextTargets(targets []SurfaceTarget, query string, limit int) ([]
 		for rank, h := range hits {
 			h.Session.Surface = t.Name
 			owned := HasLocalConvStore(t.Dir, h.Session.ID)
-			if prev, exists := byID[h.Session.ID]; exists {
-				// Prefer the surface that actually owns the conversation files on disk.
-				if owned && !prev.owned {
-					byID[h.Session.ID] = mergedHit{hit: h, owned: true, rank: prev.rank}
+			key := strings.ToLower(strings.TrimSpace(h.Session.ID))
+			if prev, exists := byID[key]; exists {
+				// Prefer the surface that actually owns the conversation files on disk; break ties by recency.
+				if (owned && !prev.owned) || (owned == prev.owned && h.Session.ModifiedAt.After(prev.hit.Session.ModifiedAt)) {
+					byID[key] = mergedHit{hit: h, owned: owned, rank: prev.rank}
 				}
 				continue
 			}
-			byID[h.Session.ID] = mergedHit{hit: h, owned: owned, rank: rank}
-			order = append(order, h.Session.ID)
+			byID[key] = mergedHit{hit: h, owned: owned, rank: rank}
+			order = append(order, key)
 		}
 	}
 	if !anyOK && firstErr != nil {
@@ -143,12 +163,12 @@ func searchFullTextTargets(targets []SurfaceTarget, query string, limit int) ([]
 	}
 
 	out := make([]SearchHit, 0, len(order))
-	for _, id := range order {
-		out = append(out, byID[id].hit)
+	for _, key := range order {
+		out = append(out, byID[key].hit)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		ri := byID[out[i].Session.ID].rank
-		rj := byID[out[j].Session.ID].rank
+		ri := byID[strings.ToLower(strings.TrimSpace(out[i].Session.ID))].rank
+		rj := byID[strings.ToLower(strings.TrimSpace(out[j].Session.ID))].rank
 		if ri != rj {
 			return ri < rj
 		}
@@ -201,15 +221,16 @@ func listTargets(targets []SurfaceTarget, limit int) ([]Session, error) {
 		for _, s := range list {
 			s.Surface = t.Name
 			owned := HasLocalConvStore(t.Dir, s.ID)
-			if prev, ok := byID[s.ID]; ok {
+			key := strings.ToLower(strings.TrimSpace(s.ID))
+			if prev, ok := byID[key]; ok {
 				if owned && !prev.owned {
-					byID[s.ID] = entry{s: s, owned: true}
+					byID[key] = entry{s: s, owned: true}
 				} else if owned == prev.owned && s.ModifiedAt.After(prev.s.ModifiedAt) {
-					byID[s.ID] = entry{s: s, owned: owned}
+					byID[key] = entry{s: s, owned: owned}
 				}
 				continue
 			}
-			byID[s.ID] = entry{s: s, owned: owned}
+			byID[key] = entry{s: s, owned: owned}
 		}
 	}
 	if !anyOK && firstErr != nil {
@@ -238,7 +259,11 @@ func ListOpenAllSurfaces() ([]Session, error) {
 }
 
 func listOpenTargets(targets []SurfaceTarget) ([]Session, error) {
-	byID := map[string]Session{}
+	type openEntry struct {
+		s     Session
+		owned bool
+	}
+	byID := map[string]openEntry{}
 	for _, t := range targets {
 		openList, err := ListOpen(
 			filepath.Join(t.Dir, "conversation_summaries.db"),
@@ -249,18 +274,20 @@ func listOpenTargets(targets []SurfaceTarget) ([]Session, error) {
 		}
 		for _, s := range openList {
 			s.Surface = t.Name
-			if prev, exists := byID[s.ID]; exists {
-				if HasLocalConvStore(t.Dir, s.ID) && !HasLocalConvStore(SurfaceDirFor(prev.Surface), s.ID) {
-					byID[s.ID] = s
+			owned := HasLocalConvStore(t.Dir, s.ID)
+			key := strings.ToLower(strings.TrimSpace(s.ID))
+			if prev, exists := byID[key]; exists {
+				if (owned && !prev.owned) || (owned == prev.owned && s.ModifiedAt.After(prev.s.ModifiedAt)) {
+					byID[key] = openEntry{s: s, owned: owned}
 				}
 				continue
 			}
-			byID[s.ID] = s
+			byID[key] = openEntry{s: s, owned: owned}
 		}
 	}
 	out := make([]Session, 0, len(byID))
-	for _, s := range byID {
-		out = append(out, s)
+	for _, e := range byID {
+		out = append(out, e.s)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Running != out[j].Running {
@@ -278,7 +305,14 @@ func ResolveSessionInSurfaces(mode, idOrPrefix string) (Session, string, error) 
 }
 
 func resolveSessionInTargets(targets []SurfaceTarget, idOrPrefix string) (Session, string, error) {
-	low := strings.ToLower(strings.TrimSpace(idOrPrefix))
+	if len(targets) == 0 {
+		return Session{}, "", fmt.Errorf("no surface directories configured")
+	}
+	trimmed := strings.TrimSpace(idOrPrefix)
+	if trimmed != "" && !IsSafeConvID(trimmed) {
+		return Session{}, "", fmt.Errorf("invalid conversation ID %q", idOrPrefix)
+	}
+	low := strings.ToLower(trimmed)
 	list, _ := listTargets(targets, 1000)
 
 	dirFor := func(surfName string) string {
@@ -287,10 +321,7 @@ func resolveSessionInTargets(targets []SurfaceTarget, idOrPrefix string) (Sessio
 				return t.Dir
 			}
 		}
-		if len(targets) > 0 {
-			return targets[0].Dir
-		}
-		return vault.AgyDir()
+		return targets[0].Dir
 	}
 
 	if low == "" {
@@ -331,11 +362,11 @@ func resolveSessionInTargets(targets []SurfaceTarget, idOrPrefix string) (Sessio
 
 	// Fallback: check direct file existence on any target dir
 	for _, t := range targets {
-		if HasLocalConvStore(t.Dir, idOrPrefix) {
-			return Session{ID: idOrPrefix, Title: idOrPrefix, Surface: t.Name}, t.Dir, nil
+		if HasLocalConvStore(t.Dir, trimmed) {
+			return Session{ID: trimmed, Title: trimmed, Surface: t.Name}, t.Dir, nil
 		}
 	}
-	return Session{ID: idOrPrefix, Title: idOrPrefix, Surface: targets[0].Name}, targets[0].Dir, nil
+	return Session{ID: trimmed, Title: trimmed, Surface: targets[0].Name}, targets[0].Dir, nil
 }
 
 // AuditDiskSurfaces audits storage across CLI, Desktop, or both surfaces combined,

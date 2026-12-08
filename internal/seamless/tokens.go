@@ -28,6 +28,13 @@ type PoolTokenProvider interface {
 	ObserveQuota(email string, q *vault.Quota)
 }
 
+// CooldownTokenProvider optionally extends PoolTokenProvider so the seamless proxy can pass
+// exact parsed 429 retry/reset durations instead of relying on the default 30-minute fallback.
+type CooldownTokenProvider interface {
+	FailoverForPoolWithCooldown(failedEmail string, pool router.Pool, cooldownSec int, reason string) (nextEmail string, nextToken string, ok bool)
+	RecordPoolCooldown(failedEmail string, pool router.Pool, cooldownSec int, reason string)
+}
+
 var probeAccountCLIFn = quota.ProbeAccountCLI
 
 // VaultTokenProvider manages live multi-account OAuth tokens backed by *vault.Vault.
@@ -42,6 +49,8 @@ type VaultTokenProvider struct {
 	currentEmail    string
 	accounts        map[string]*vault.Account
 	order           []string
+	cachedState     *vault.State
+	cachedStateAt   time.Time
 	cachedTokens    map[string]cachedTok
 	lastRefreshAt   map[string]time.Time
 	refreshInFlight map[string]chan struct{}
@@ -64,14 +73,16 @@ func NewVaultTokenProvider(
 	st := v.LoadState()
 	order := v.OrderedEmails(accounts, st)
 	p := &VaultTokenProvider{
-		vault:         v,
-		agyBin:        agyBin,
-		reservePct:    reservePct,
-		autoSwitch:    autoSwitch,
-		onSwitch:      onSwitch,
-		currentEmail:  initialEmail,
-		accounts:      accounts,
-		order:         order,
+		vault:           v,
+		agyBin:          agyBin,
+		reservePct:      reservePct,
+		autoSwitch:      autoSwitch,
+		onSwitch:        onSwitch,
+		currentEmail:    initialEmail,
+		accounts:        accounts,
+		order:           order,
+		cachedState:     st,
+		cachedStateAt:   time.Now(),
 		cachedTokens:    make(map[string]cachedTok),
 		lastRefreshAt:   make(map[string]time.Time),
 		refreshInFlight: make(map[string]chan struct{}),
@@ -162,7 +173,11 @@ func (p *VaultTokenProvider) SwitchTo(targetEmail, reason string) (string, error
 		s.Active = targetEmail
 		s.Order = orderCopy
 		delete(s.Cooldowns, targetEmail)
+		delete(s.PoolCooldowns, targetEmail)
 	})
+	p.mu.Lock()
+	p.cachedState = nil
+	p.mu.Unlock()
 	_ = p.vault.ActivateToken(acct)
 	if cb != nil && oldEmail != targetEmail {
 		cb(oldEmail, targetEmail, reason)
@@ -186,6 +201,48 @@ func (p *VaultTokenProvider) Current() (string, string, error) {
 	return email, tok, nil
 }
 
+// cloneStateForRouting returns a safe copy of st with independent Order/Cooldowns/PoolCooldowns
+// maps so callers invoking router.PruneExpiredCooldowns concurrently never race on shared maps.
+func cloneStateForRouting(st *vault.State) *vault.State {
+	if st == nil {
+		return nil
+	}
+	cp := *st
+	cp.Order = append([]string(nil), st.Order...)
+	cp.Cooldowns = make(map[string]*vault.Cooldown, len(st.Cooldowns))
+	for k, v := range st.Cooldowns {
+		if v != nil {
+			vc := *v
+			cp.Cooldowns[k] = &vc
+		}
+	}
+	cp.PoolCooldowns = make(map[string]map[string]*vault.Cooldown, len(st.PoolCooldowns))
+	for email, pm := range st.PoolCooldowns {
+		inner := make(map[string]*vault.Cooldown, len(pm))
+		for pk, v := range pm {
+			if v != nil {
+				vc := *v
+				inner[pk] = &vc
+			}
+		}
+		cp.PoolCooldowns[email] = inner
+	}
+	return &cp
+}
+
+// snapshotStateLocked returns an isolated clone of vault state (reloading from disk at most every
+// 500ms or when forceReload is true) so concurrent multi-model requests never race on shared maps.
+func (p *VaultTokenProvider) snapshotStateLocked(forceReload bool) *vault.State {
+	if forceReload || p.cachedState == nil || time.Since(p.cachedStateAt) >= 500*time.Millisecond {
+		p.accounts = p.vault.ListAccounts()
+		st := p.vault.LoadState()
+		p.order = p.vault.OrderedEmails(p.accounts, st)
+		p.cachedState = st
+		p.cachedStateAt = time.Now()
+	}
+	return cloneStateForRouting(p.cachedState)
+}
+
 // CurrentForPool picks an account with usable quota/no cooldown for the requested model pool
 // (e.g. proactively routing Claude requests to an account with 3p quota when the active account
 // only has Gemini quota left, without disturbing Gemini on the active account).
@@ -196,9 +253,7 @@ func (p *VaultTokenProvider) CurrentForPool(pool router.Pool) (string, string, e
 	now := float64(time.Now().UnixNano()) / 1e9
 	p.mu.Lock()
 	curEmail := p.currentEmail
-	p.accounts = p.vault.ListAccounts()
-	st := p.vault.LoadState()
-	p.order = p.vault.OrderedEmails(p.accounts, st)
+	st := p.snapshotStateLocked(false)
 	quotas := quota.Effective(st, now)
 	chosen, _ := router.PickForPool(p.order, curEmail, pool, st, quotas, false, p.reservePct, now)
 	if chosen == "" {
@@ -219,58 +274,131 @@ func (p *VaultTokenProvider) CurrentForPool(pool router.Pool) (string, string, e
 // FailoverForPool marks only the exhausted model bucket in cooldown (preserving the other
 // model pool on failedEmail) and picks the next available account for that bucket.
 func (p *VaultTokenProvider) FailoverForPool(failedEmail string, pool router.Pool, reason string) (string, string, bool) {
+	return p.FailoverForPoolWithCooldown(failedEmail, pool, DefaultFailoverCooldownSec, reason)
+}
+
+// FailoverForPoolWithCooldown marks only the exhausted model bucket (or global account when PoolAny)
+// in cooldown for the exact parsed cooldownSec duration and picks the next healthy account whose
+// token refreshes cleanly BEFORE committing state.json / ActiveTokenFile.
+func (p *VaultTokenProvider) FailoverForPoolWithCooldown(failedEmail string, pool router.Pool, cooldownSec int, reason string) (string, string, bool) {
 	if !p.autoSwitch {
 		return "", "", false
 	}
+	if cooldownSec <= 0 {
+		cooldownSec = DefaultFailoverCooldownSec
+	}
 	if pool == router.PoolAny {
-		return p.Failover(failedEmail, reason)
+		return p.failoverGlobalWithCooldown(failedEmail, cooldownSec, reason)
 	}
 
 	p.mu.Lock()
 	now := float64(time.Now().UnixNano()) / 1e9
+	alreadyCooling := false
 	_ = p.vault.UpdateState(func(s *vault.State) {
-		router.MarkPoolCooldown(s, failedEmail, pool, 1800, "seamless 429 ("+string(pool)+": "+reason+")", now)
+		if rem, _ := router.PoolCooldownRemaining(failedEmail, pool, s, now); rem > 0 {
+			alreadyCooling = true
+		}
+		if !alreadyCooling || float64(cooldownSec) > existingPoolCooldownRem(s, failedEmail, pool, now) {
+			router.MarkPoolCooldown(s, failedEmail, pool, cooldownSec, "seamless 429 ("+string(pool)+": "+reason+")", now)
+		}
 	})
 
-	p.accounts = p.vault.ListAccounts()
-	st := p.vault.LoadState()
-	p.order = p.vault.OrderedEmails(p.accounts, st)
-	quotas := quota.Effective(st, now)
-
-	nextEmail, _ := router.PickForPool(p.order, failedEmail, pool, st, quotas, true, p.reservePct, now)
-	if nextEmail == "" || nextEmail == failedEmail {
-		p.mu.Unlock()
-		return "", "", false
+	st := p.snapshotStateLocked(true)
+	orderCopy := append([]string(nil), p.order...)
+	acctsCopy := make(map[string]*vault.Account, len(p.accounts))
+	for k, a := range p.accounts {
+		acctsCopy[k] = a
 	}
-	nextAcct := p.accounts[nextEmail]
-	if nextAcct == nil {
-		p.mu.Unlock()
-		return "", "", false
-	}
-
-	// Only advance the global session active account when the primary Gemini bucket failed on currentEmail;
-	// a Claude-only failover keeps Gemini pinned on the current account while routing Claude to nextEmail.
-	if failedEmail == p.currentEmail && pool == router.PoolGemini {
-		p.currentEmail = nextEmail
-		orderCopy := append([]string(nil), p.order...)
-		_ = p.vault.UpdateState(func(s *vault.State) {
-			s.Active = nextEmail
-			s.Order = orderCopy
-		})
-		_ = p.vault.ActivateToken(nextAcct)
-	}
-	cb := p.onSwitch
 	p.mu.Unlock()
 
-	tok, err := p.ensureFreshToken(nextAcct, false)
-	if err != nil || tok == "" {
+	quotas := quota.Effective(st, now)
+	// Try candidate accounts in policy order until one yields a valid access token; never commit
+	// Active / ActiveTokenFile to an account whose token refresh fails.
+	remainingOrder := make([]string, 0, len(orderCopy))
+	remainingOrder = append(remainingOrder, orderCopy...)
+	var chosenEmail, chosenTok string
+	var chosenAcct *vault.Account
+	for len(remainingOrder) > 0 {
+		cand, _ := router.PickForPool(remainingOrder, failedEmail, pool, st, quotas, true, p.reservePct, now)
+		if cand == "" || cand == failedEmail {
+			break
+		}
+		acct := acctsCopy[cand]
+		if acct != nil {
+			if tok, err := p.ensureFreshToken(acct, false); err == nil && tok != "" {
+				chosenEmail, chosenTok, chosenAcct = cand, tok, acct
+				break
+			}
+		}
+		// Exclude broken candidate and try next healthy account
+		filtered := remainingOrder[:0]
+		for _, e := range remainingOrder {
+			if e != cand {
+				filtered = append(filtered, e)
+			}
+		}
+		remainingOrder = filtered
+	}
+	if chosenEmail == "" || chosenAcct == nil {
 		return "", "", false
 	}
-	if cb != nil {
-		cb(failedEmail, nextEmail, string(pool)+": "+reason)
+
+	// Only advance the global session active account (and notify Desktop/CLI active-account listeners)
+	// when the primary Gemini bucket failed on currentEmail; Claude-only failover leaves Gemini
+	// pinned on currentEmail so Desktop LiveState.ActiveEmail is not corrupted.
+	var cb func(oldEmail, newEmail, reason string)
+	p.mu.Lock()
+	if failedEmail == p.currentEmail && pool == router.PoolGemini {
+		p.currentEmail = chosenEmail
+		p.cachedState = nil
+		_ = p.vault.UpdateState(func(s *vault.State) {
+			s.Active = chosenEmail
+			s.Order = orderCopy
+		})
+		_ = p.vault.ActivateToken(chosenAcct)
+		cb = p.onSwitch
 	}
-	p.prewarmNextStandbyAsync(nextEmail)
-	return nextEmail, tok, true
+	p.mu.Unlock()
+
+	if cb != nil {
+		cb(failedEmail, chosenEmail, string(pool)+": "+reason)
+	}
+	p.prewarmNextStandbyAsync(chosenEmail)
+	return chosenEmail, chosenTok, true
+}
+
+func existingPoolCooldownRem(s *vault.State, email string, pool router.Pool, now float64) float64 {
+	if s == nil || s.PoolCooldowns == nil {
+		return 0
+	}
+	if cd := s.PoolCooldowns[email][string(pool)]; cd != nil && cd.Until > now {
+		return cd.Until - now
+	}
+	return 0
+}
+
+// RecordPoolCooldown persists a parsed 429 cooldown even when no alternative account remains
+// for failover (e.g., last attempt in pool), ensuring status/routing sees the true reset window.
+func (p *VaultTokenProvider) RecordPoolCooldown(failedEmail string, pool router.Pool, cooldownSec int, reason string) {
+	if failedEmail == "" {
+		return
+	}
+	if cooldownSec <= 0 {
+		cooldownSec = DefaultFailoverCooldownSec
+	}
+	now := float64(time.Now().UnixNano()) / 1e9
+	_ = p.vault.UpdateState(func(s *vault.State) {
+		if pool == router.PoolAny {
+			router.MarkCooldown(s, failedEmail, cooldownSec, "seamless 429 ("+reason+")", now)
+			return
+		}
+		if float64(cooldownSec) > existingPoolCooldownRem(s, failedEmail, pool, now) {
+			router.MarkPoolCooldown(s, failedEmail, pool, cooldownSec, "seamless 429 ("+string(pool)+": "+reason+")", now)
+		}
+	})
+	p.mu.Lock()
+	p.cachedState = nil
+	p.mu.Unlock()
 }
 
 // ObserveQuota persists a passively sniffed quota snapshot from official `agy` / Desktop
@@ -282,8 +410,13 @@ func (p *VaultTokenProvider) ObserveQuota(email string, q *vault.Quota) {
 	_ = p.vault.UpdateState(func(s *vault.State) {
 		merged := quota.MergeQuotaSnapshots(s.Quotas[email], q)
 		s.Quotas[email] = merged
-		router.ReconcileCooldownWithQuota(s, email, merged)
+		// Reconcile strictly against the newly observed unmerged snapshot `q` so a partial summary
+		// (e.g. Claude-only) never clears a fresh Gemini cooldown using stale merged percentages.
+		router.ReconcileCooldownWithPassiveQuota(s, email, q)
 	})
+	p.mu.Lock()
+	p.cachedState = nil
+	p.mu.Unlock()
 }
 
 func (p *VaultTokenProvider) Refresh(email string) (string, bool) {
@@ -301,8 +434,15 @@ func (p *VaultTokenProvider) Refresh(email string) (string, bool) {
 }
 
 func (p *VaultTokenProvider) Failover(failedEmail, reason string) (string, string, bool) {
+	return p.failoverGlobalWithCooldown(failedEmail, DefaultFailoverCooldownSec, reason)
+}
+
+func (p *VaultTokenProvider) failoverGlobalWithCooldown(failedEmail string, cooldownSec int, reason string) (string, string, bool) {
 	if !p.autoSwitch {
 		return "", "", false
+	}
+	if cooldownSec <= 0 {
+		cooldownSec = DefaultFailoverCooldownSec
 	}
 
 	p.mu.Lock()
@@ -324,43 +464,64 @@ func (p *VaultTokenProvider) Failover(failedEmail, reason string) (string, strin
 
 	now := float64(time.Now().UnixNano()) / 1e9
 	_ = p.vault.UpdateState(func(s *vault.State) {
-		router.MarkCooldown(s, failedEmail, 1800, "seamless 429 ("+reason+")", now)
+		router.MarkCooldown(s, failedEmail, cooldownSec, "seamless 429 ("+reason+")", now)
 	})
 
-	p.accounts = p.vault.ListAccounts()
-	st := p.vault.LoadState()
-	p.order = p.vault.OrderedEmails(p.accounts, st)
+	st := p.snapshotStateLocked(true)
+	orderCopy := append([]string(nil), p.order...)
+	acctsCopy := make(map[string]*vault.Account, len(p.accounts))
+	for k, a := range p.accounts {
+		acctsCopy[k] = a
+	}
+	p.mu.Unlock()
+
 	quotas := quota.Effective(st, now)
-
-	nextEmail, _ := router.PickDrainWithReserve(p.order, st, quotas, true, p.reservePct, now)
-	if nextEmail == "" || nextEmail == failedEmail {
-		p.mu.Unlock()
+	remainingOrder := make([]string, 0, len(orderCopy))
+	remainingOrder = append(remainingOrder, orderCopy...)
+	var chosenEmail, chosenTok string
+	var chosenAcct *vault.Account
+	for len(remainingOrder) > 0 {
+		stCopy := cloneStateForRouting(st)
+		stCopy.Active = failedEmail
+		cand, _ := router.Pick(remainingOrder, stCopy, quotas, true, p.reservePct, now)
+		if cand == "" || cand == failedEmail {
+			break
+		}
+		acct := acctsCopy[cand]
+		if acct != nil {
+			if tok, err := p.ensureFreshToken(acct, false); err == nil && tok != "" {
+				chosenEmail, chosenTok, chosenAcct = cand, tok, acct
+				break
+			}
+		}
+		filtered := remainingOrder[:0]
+		for _, e := range remainingOrder {
+			if e != cand {
+				filtered = append(filtered, e)
+			}
+		}
+		remainingOrder = filtered
+	}
+	if chosenEmail == "" || chosenAcct == nil {
 		return "", "", false
 	}
-	nextAcct := p.accounts[nextEmail]
-	if nextAcct == nil {
-		p.mu.Unlock()
-		return "", "", false
-	}
 
-	p.currentEmail = nextEmail
+	p.mu.Lock()
+	p.currentEmail = chosenEmail
+	p.cachedState = nil
 	_ = p.vault.UpdateState(func(s *vault.State) {
-		s.Active = nextEmail
-		s.Order = p.order
+		s.Active = chosenEmail
+		s.Order = orderCopy
 	})
-	_ = p.vault.ActivateToken(nextAcct)
+	_ = p.vault.ActivateToken(chosenAcct)
 	cb := p.onSwitch
 	p.mu.Unlock()
 
-	tok, err := p.ensureFreshToken(nextAcct, false)
-	if err != nil || tok == "" {
-		return "", "", false
-	}
 	if cb != nil {
-		cb(failedEmail, nextEmail, reason)
+		cb(failedEmail, chosenEmail, reason)
 	}
-	p.prewarmNextStandbyAsync(nextEmail)
-	return nextEmail, tok, true
+	p.prewarmNextStandbyAsync(chosenEmail)
+	return chosenEmail, chosenTok, true
 }
 
 func (p *VaultTokenProvider) ensureFreshToken(acct *vault.Account, forceRefresh bool) (string, error) {

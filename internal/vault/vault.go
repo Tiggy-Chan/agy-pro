@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the build version string, overridable via -ldflags "-X .../internal/vault.Version=...".
-var Version = "0.1.5"
+var Version = "0.1.6"
 
 const (
 	Author  = "Tiggy-Chan"
@@ -32,6 +32,8 @@ const (
 
 const (
 	DefaultAutoCompact       = "90%"
+	StrategyDrain            = "drain"
+	StrategyBalanced         = "balanced"
 	AutoCompactEnvKey        = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
 	ForceFileTokenEnvKey     = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 	ForceOSC8EnvKey          = "AGY_CLI_FORCE_OSC8"
@@ -83,6 +85,7 @@ type Quota struct {
 type State struct {
 	Active             string               `json:"active"`
 	Order              []string             `json:"order"`
+	Strategy           string               `json:"strategy,omitempty"`
 	ReservePct         float64              `json:"reserve_pct,omitempty"`
 	AutoCompact        string               `json:"auto_compact,omitempty"`
 	NotifyDisabled     bool                 `json:"notify_disabled,omitempty"`
@@ -169,11 +172,24 @@ func DefaultStateDir() string {
 // SQLiteReadOnlyDSN builds a portable SQLite read-only URI DSN across Unix and Windows paths
 // (handling spaces, #, ?, backslashes, Windows drive letters, and UNC shares cleanly).
 func SQLiteReadOnlyDSN(dbPath string, busyTimeoutMs int) string {
+	return sqliteURIDSN(dbPath, busyTimeoutMs, true)
+}
+
+// SQLiteReadWriteDSN builds a portable SQLite read-write URI DSN across Unix and Windows paths
+// (safely escaping ?, #, spaces, backslashes, Windows drive letters, and UNC shares).
+func SQLiteReadWriteDSN(dbPath string, busyTimeoutMs int) string {
+	return sqliteURIDSN(dbPath, busyTimeoutMs, false)
+}
+
+func sqliteURIDSN(dbPath string, busyTimeoutMs int, readOnly bool) string {
 	if busyTimeoutMs <= 0 {
 		busyTimeoutMs = 1000
 	}
 	p := filepath.ToSlash(dbPath)
-	query := fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(1)", busyTimeoutMs)
+	query := fmt.Sprintf("_pragma=busy_timeout(%d)", busyTimeoutMs)
+	if readOnly {
+		query = fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(1)", busyTimeoutMs)
+	}
 	if strings.HasPrefix(p, "//") {
 		// UNC share path: //server/share/path -> file://server/share/path?...
 		rest := strings.TrimPrefix(p, "//")
@@ -810,7 +826,17 @@ func newEmptyState() *State {
 func (v *Vault) LoadState() *State {
 	_ = v.EnsureDirs()
 	st := newEmptyState()
-	data, err := os.ReadFile(v.StateFile)
+	var data []byte
+	var err error
+	// Brief retry loop prevents Windows ERROR_SHARING_VIOLATION during concurrent atomic state swaps
+	// from silently falling back to an empty state.
+	for attempt := 0; attempt < 5; attempt++ {
+		data, err = os.ReadFile(v.StateFile)
+		if err == nil || os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if err != nil {
 		return st
 	}
@@ -858,6 +884,28 @@ func (v *Vault) UpdateState(fn func(st *State)) error {
 		fn(st)
 		return v.SaveState(st)
 	})
+}
+
+// NormalizeStrategy validates and canonicalizes a routing strategy name.
+func NormalizeStrategy(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "drain", "sequential", "seq":
+		return StrategyDrain, true
+	case "balanced", "balance", "max", "most":
+		return StrategyBalanced, true
+	default:
+		return "", false
+	}
+}
+
+// EffectiveStrategy returns the active pool routing strategy ("drain" by default, or "balanced").
+func EffectiveStrategy(st *State) string {
+	if st != nil {
+		if norm, ok := NormalizeStrategy(st.Strategy); ok {
+			return norm
+		}
+	}
+	return StrategyDrain
 }
 
 // EnsureFirstRunConfig performs one-time initialization on first launch:

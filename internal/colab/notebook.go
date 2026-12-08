@@ -1,6 +1,7 @@
 package colab
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -83,6 +84,110 @@ func splitNotebookLines(s string) []string {
 	return parts
 }
 
+func marshalNotebookJSON(doc map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", " ")
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func buildCellOutputs(cellRes *ExecResult, execCount int) []any {
+	if cellRes == nil {
+		return []any{}
+	}
+	// Prefer ordered rich Jupyter outputs captured directly from the WebSocket (preserves multiple
+	// plots, HTML/SVG/LaTeX MIME bundles, and avoids duplicate error tracebacks in stderr).
+	if len(cellRes.Outputs) > 0 {
+		out := make([]any, 0, len(cellRes.Outputs)+1)
+		hasErrOut := false
+		for _, item := range cellRes.Outputs {
+			cp := make(map[string]any, len(item))
+			for k, v := range item {
+				cp[k] = v
+			}
+			if ot, _ := cp["output_type"].(string); ot == "execute_result" {
+				cp["execution_count"] = execCount
+			} else if ot == "error" {
+				hasErrOut = true
+			}
+			out = append(out, cp)
+		}
+		// Ensure kernel-death / execute_reply errors without an iopub error frame are never dropped.
+		if cellRes.Error != nil && !hasErrOut {
+			tb := cellRes.Error.Traceback
+			if tb == nil {
+				tb = []string{}
+			}
+			out = append(out, map[string]any{
+				"output_type": "error",
+				"ename":       cellRes.Error.Name,
+				"evalue":      cellRes.Error.Value,
+				"traceback":   tb,
+			})
+		}
+		return out
+	}
+
+	outputs := make([]any, 0, 4)
+	if cellRes.Stdout != "" {
+		outputs = append(outputs, map[string]any{
+			"output_type": "stream",
+			"name":        "stdout",
+			"text":        splitNotebookLines(cellRes.Stdout),
+		})
+	}
+	if cellRes.Stderr != "" {
+		outputs = append(outputs, map[string]any{
+			"output_type": "stream",
+			"name":        "stderr",
+			"text":        splitNotebookLines(cellRes.Stderr),
+		})
+	}
+	if len(cellRes.Images) > 0 {
+		mimes := make([]string, 0, len(cellRes.Images))
+		for m := range cellRes.Images {
+			mimes = append(mimes, m)
+		}
+		sort.Strings(mimes)
+		dataMap := make(map[string]any, len(mimes))
+		for _, m := range mimes {
+			dataMap[m] = string(cellRes.Images[m])
+		}
+		outputs = append(outputs, map[string]any{
+			"output_type": "display_data",
+			"data":        dataMap,
+			"metadata":    map[string]any{},
+		})
+	}
+	if cellRes.Result != "" {
+		outputs = append(outputs, map[string]any{
+			"output_type":     "execute_result",
+			"execution_count": execCount,
+			"data": map[string]any{
+				"text/plain": splitNotebookLines(cellRes.Result),
+			},
+			"metadata": map[string]any{},
+		})
+	}
+	if cellRes.Error != nil {
+		tb := cellRes.Error.Traceback
+		if tb == nil {
+			tb = []string{}
+		}
+		outputs = append(outputs, map[string]any{
+			"output_type": "error",
+			"ename":       cellRes.Error.Name,
+			"evalue":      cellRes.Error.Value,
+			"traceback":   tb,
+		})
+	}
+	return outputs
+}
+
 // ExecuteNotebook executes every code cell in an nbformat v4 .ipynb document sequentially
 // on a live Colab Jupyter kernel and returns the updated .ipynb JSON with captured outputs.
 func (c *Client) ExecuteNotebook(ctx context.Context, sess *SessionRecord, raw []byte, opts NotebookOptions) (*NotebookResult, error) {
@@ -104,11 +209,24 @@ func (c *Client) ExecuteNotebook(ctx context.Context, sess *SessionRecord, raw [
 		}
 	}
 
+	runCtx := ctx
+	var cancelRun context.CancelFunc
+	if opts.ExecTimeout > 0 {
+		runCtx, cancelRun = context.WithTimeout(ctx, opts.ExecTimeout)
+		defer cancelRun()
+	}
+
 	execFn := opts.ExecuteFn
 	if execFn == nil {
 		execFn = func(eCtx context.Context, code string) (*ExecResult, error) {
+			var cellTimeout time.Duration
+			if dl, ok := eCtx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 0 {
+					cellTimeout = rem
+				}
+			}
 			return c.Execute(eCtx, sess, code, ExecOptions{
-				Timeout:   opts.ExecTimeout,
+				Timeout:   cellTimeout,
 				Store:     opts.Store,
 				OnStdout:  opts.OnStdout,
 				OnStderr:  opts.OnStderr,
@@ -140,86 +258,59 @@ func (c *Client) ExecuteNotebook(ctx context.Context, sess *SessionRecord, raw [
 			opts.OnCellStart(codeIdx, totalCode)
 		}
 
-		cellRes, err := execFn(ctx, src)
+		cellRes, err := execFn(runCtx, src)
 		if err != nil {
 			res.ExitCode = 1
 			res.FailedCells++
-			outBytes, _ := json.MarshalIndent(doc, "", " ")
-			res.OutputJSON = append(outBytes, '\n')
+			// Interrupt runaway remote kernel on timeout/cancellation when running against a real VM.
+			if opts.ExecuteFn == nil && sess != nil && runCtx.Err() != nil {
+				iCtx, iCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = c.InterruptKernel(iCtx, sess)
+				iCancel()
+			}
+			// Preserve partial outputs captured before transport error/timeout.
+			if cellRes != nil {
+				if partial := buildCellOutputs(cellRes, execCount+1); len(partial) > 0 {
+					execCount++
+					res.ExecutedCells++
+					cm["execution_count"] = execCount
+					cm["outputs"] = partial
+				}
+			}
+			// Only emit OutputJSON if at least one cell executed/produced output so cell-1 transport
+			// errors never clobber an --in-place source notebook.
+			if res.ExecutedCells > 0 {
+				if outBytes, mErr := marshalNotebookJSON(doc); mErr == nil {
+					res.OutputJSON = outBytes
+				}
+			}
 			return res, fmt.Errorf("cell %d/%d failed: %w", codeIdx, totalCode, err)
 		}
 
 		execCount++
 		res.ExecutedCells++
 		cm["execution_count"] = execCount
+		cm["outputs"] = buildCellOutputs(cellRes, execCount)
 
-		outputs := make([]any, 0, 4)
-		if cellRes.Stdout != "" {
-			outputs = append(outputs, map[string]any{
-				"output_type": "stream",
-				"name":        "stdout",
-				"text":        splitNotebookLines(cellRes.Stdout),
-			})
-		}
-		if cellRes.Stderr != "" {
-			outputs = append(outputs, map[string]any{
-				"output_type": "stream",
-				"name":        "stderr",
-				"text":        splitNotebookLines(cellRes.Stderr),
-			})
-		}
-		if len(cellRes.Images) > 0 {
-			mimes := make([]string, 0, len(cellRes.Images))
-			for m := range cellRes.Images {
-				mimes = append(mimes, m)
-			}
-			sort.Strings(mimes)
-			dataMap := make(map[string]any, len(mimes))
-			for _, m := range mimes {
-				dataMap[m] = string(cellRes.Images[m])
-			}
-			outputs = append(outputs, map[string]any{
-				"output_type": "display_data",
-				"data":        dataMap,
-				"metadata":    map[string]any{},
-			})
-		}
-		if cellRes.Result != "" {
-			outputs = append(outputs, map[string]any{
-				"output_type":     "execute_result",
-				"execution_count": execCount,
-				"data": map[string]any{
-					"text/plain": splitNotebookLines(cellRes.Result),
-				},
-				"metadata": map[string]any{},
-			})
-		}
-		if cellRes.Error != nil {
+		cellFailed := cellRes != nil && (cellRes.Error != nil || cellRes.ExitCode != 0)
+		if cellFailed {
 			res.FailedCells++
-			res.ExitCode = 1
-			tb := cellRes.Error.Traceback
-			if tb == nil {
-				tb = []string{}
+			if cellRes.ExitCode != 0 {
+				res.ExitCode = cellRes.ExitCode
+			} else {
+				res.ExitCode = 1
 			}
-			outputs = append(outputs, map[string]any{
-				"output_type": "error",
-				"ename":       cellRes.Error.Name,
-				"evalue":      cellRes.Error.Value,
-				"traceback":   tb,
-			})
-		}
-		cm["outputs"] = outputs
-
-		if cellRes.Error != nil && !opts.AllowErrors {
-			break
+			if !opts.AllowErrors {
+				break
+			}
 		}
 	}
 
-	outBytes, err := json.MarshalIndent(doc, "", " ")
+	outBytes, err := marshalNotebookJSON(doc)
 	if err != nil {
 		return nil, fmt.Errorf("encode output .ipynb: %w", err)
 	}
-	res.OutputJSON = append(outBytes, '\n')
+	res.OutputJSON = outBytes
 	return res, nil
 }
 
@@ -232,12 +323,11 @@ type KernelIdleReport struct {
 	IdleFor      time.Duration
 }
 
-// InspectKernelIdle queries GET /api/kernels on the runtime proxy to check whether all kernels
-// are idle and how long since the most recent kernel activity (used by `colab watch --auto-stop-idle`).
+// InspectKernelIdle queries GET /api/kernels (and /api/terminals) on the runtime proxy to check
+// whether all kernels are idle and how long since the most recent kernel activity.
+// Fails closed (Idle=false) when zero kernels exist (e.g. active `colab ssh` VM), when any kernel
+// state is not strictly "idle", when any terminal is active, or when timestamps cannot be parsed.
 func (c *Client) InspectKernelIdle(ctx context.Context, sess *SessionRecord, now time.Time) (*KernelIdleReport, error) {
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	resp, err := c.runtimeHTTPRequest(reqCtx, sess, http.MethodGet, "/api/kernels", nil, nil)
@@ -253,6 +343,18 @@ func (c *Client) InspectKernelIdle(ctx context.Context, sess *SessionRecord, now
 		return nil, fmt.Errorf("inspect kernels HTTP %d", resp.StatusCode)
 	}
 
+	// Prefer server HTTP Date header when caller did not supply an explicit clock (eliminates local clock skew).
+	if now.IsZero() {
+		if dh := strings.TrimSpace(resp.Header.Get("Date")); dh != "" {
+			if srvTime, dErr := http.ParseTime(dh); dErr == nil {
+				now = srvTime.UTC()
+			}
+		}
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+	}
+
 	var kernels []struct {
 		ID             string `json:"id"`
 		ExecutionState string `json:"execution_state"`
@@ -263,19 +365,33 @@ func (c *Client) InspectKernelIdle(ctx context.Context, sess *SessionRecord, now
 	}
 
 	rep := &KernelIdleReport{KernelCount: len(kernels)}
+	// Zero kernels may indicate a live `colab ssh` / shell training VM with no Jupyter kernel.
+	// Fail closed rather than assuming idle from VM creation time.
+	if len(kernels) == 0 {
+		rep.Idle = false
+		return rep, nil
+	}
+
 	var latest time.Time
+	allParsed := true
 	for _, k := range kernels {
 		st := strings.ToLower(strings.TrimSpace(k.ExecutionState))
-		if st == "busy" || st == "starting" {
+		// Fail closed: ONLY strictly "idle" counts as idle (busy/starting/restarting/unknown -> Busy).
+		if st != "idle" {
 			rep.Busy = true
 		}
+		parsed := false
 		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
 			if t, pErr := time.Parse(layout, strings.TrimSpace(k.LastActivity)); pErr == nil {
+				parsed = true
 				if t.After(latest) {
 					latest = t
 				}
 				break
 			}
+		}
+		if !parsed {
+			allParsed = false
 		}
 	}
 	if rep.Busy {
@@ -284,15 +400,32 @@ func (c *Client) InspectKernelIdle(ctx context.Context, sess *SessionRecord, now
 		rep.IdleFor = 0
 		return rep, nil
 	}
-	if latest.IsZero() && sess != nil && !sess.CreatedAt.IsZero() {
-		latest = sess.CreatedAt
+
+	// If any kernel lacked a valid last_activity timestamp, fail closed instead of guessing.
+	if !allParsed || latest.IsZero() {
+		rep.Idle = false
+		return rep, nil
 	}
+
+	// Also fail closed if any Jupyter web terminal is open on the runtime.
+	if tResp, tErr := c.runtimeHTTPRequest(reqCtx, sess, http.MethodGet, "/api/terminals", nil, nil); tErr == nil {
+		tRaw, _ := io.ReadAll(io.LimitReader(tResp.Body, 256<<10))
+		_ = tResp.Body.Close()
+		if tResp.StatusCode == http.StatusOK {
+			var terms []map[string]any
+			if json.Unmarshal(tRaw, &terms) == nil && len(terms) > 0 {
+				rep.Busy = true
+				rep.Idle = false
+				rep.LastActivity = now
+				return rep, nil
+			}
+		}
+	}
+
 	rep.Idle = true
 	rep.LastActivity = latest
-	if !latest.IsZero() {
-		if d := now.Sub(latest); d > 0 {
-			rep.IdleFor = d
-		}
+	if d := now.Sub(latest); d > 0 {
+		rep.IdleFor = d
 	}
 	return rep, nil
 }

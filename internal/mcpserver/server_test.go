@@ -47,7 +47,9 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	addReq(5, "tools/call", map[string]any{"name": "open_dashboard", "arguments": map[string]any{}})
 	addReq(6, "tools/call", map[string]any{"name": "switch_account", "arguments": map[string]any{"account": "bob"}})
 	addReq(7, "tools/call", map[string]any{"name": "get_pool_status", "arguments": map[string]any{"mask": true}})
-	addReq(8, "tools/call", map[string]any{"name": "get_token_usage", "arguments": map[string]any{"range": "7d", "source": "all"}})
+	addReq(8, "tools/call", map[string]any{"name": "get_token_usage", "arguments": map[string]any{"range": "month", "source": "all"}})
+	addReq(9, "tools/call", map[string]any{"name": "set_strategy", "arguments": map[string]any{"strategy": "balanced"}})
+	addReq(10, "tools/call", map[string]any{"name": "search_sessions", "arguments": map[string]any{"query": "", "surface": "all", "limit": 10}})
 
 	var out bytes.Buffer
 	if err := srv.ServeStdio(context.Background(), strings.NewReader(strings.Join(reqs, "\n")+"\n"), &out); err != nil {
@@ -88,14 +90,26 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	if got := v.LoadState().Active; got != "bob@example.com" {
 		t.Fatalf("expected active account bob@example.com after switch_account, got %q", got)
 	}
-	// 7. get_pool_status with mask=true hides raw email and never leaks tokens
+	// 7. get_pool_status with mask=true hides raw email, never leaks tokens, and exposes dual_pool + strategy
 	poolRaw, _ := json.Marshal(byID[7]["result"])
 	if strings.Contains(string(poolRaw), "bob@example.com") || strings.Contains(string(poolRaw), "a-bob") {
 		t.Fatalf("get_pool_status leaked unmasked email or token: %s", string(poolRaw))
 	}
-	// 8. get_token_usage succeeds cleanly
-	if byID[8]["error"] != nil {
-		t.Fatalf("get_token_usage returned error: %v", byID[8]["error"])
+	if !strings.Contains(string(poolRaw), `"dual_pool"`) || !strings.Contains(string(poolRaw), `"claude_available"`) {
+		t.Fatalf("get_pool_status missing dual_pool breakdown: %s", string(poolRaw))
+	}
+	// 8. get_token_usage returns est_cost_usd cleanly
+	usageRaw, _ := json.Marshal(byID[8]["result"])
+	if byID[8]["error"] != nil || !strings.Contains(string(usageRaw), `"est_cost_usd"`) {
+		t.Fatalf("get_token_usage missing est_cost_usd or failed: %v %s", byID[8]["error"], string(usageRaw))
+	}
+	// 9. set_strategy updates vault strategy to balanced
+	if byID[9]["error"] != nil || v.LoadState().Strategy != vault.StrategyBalanced {
+		t.Fatalf("set_strategy failed: err=%v strategy=%q", byID[9]["error"], v.LoadState().Strategy)
+	}
+	// 10. search_sessions succeeds cleanly
+	if byID[10]["error"] != nil {
+		t.Fatalf("search_sessions returned error: %v", byID[10]["error"])
 	}
 
 	// 9. Explicit id:null must return JSON-RPC -32600; unknown tool must return -32602

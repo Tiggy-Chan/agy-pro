@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -37,17 +38,48 @@ type ExecError struct {
 	Traceback []string `json:"traceback,omitempty"`
 }
 
+const (
+	maxExecStreamBytes  = 16 << 20 // 16 MiB cap per stdout/stderr stream buffer to prevent OOM
+	maxExecOutputsCount = 256      // cap nbformat output items per cell
+	maxExecOutputsBytes = 32 << 20 // 32 MiB aggregate cap across all captured nbformat outputs per cell
+	maxWSReadBytes      = 64 << 20 // 64 MiB WebSocket frame limit (allows large inline plots safely)
+)
+
 // ExecResult summarizes a completed Jupyter kernel execution.
 type ExecResult struct {
 	Stdout    string
 	Stderr    string
 	Result    string
 	Images    map[string][]byte // mime -> base64 string or raw text
+	Outputs   []map[string]any  // ordered rich nbformat v4 cell outputs (streams, display_data, execute_result, error)
 	Error     *ExecError
 	ExitCode  int
 	Elapsed   time.Duration
 	KernelID  string
 	SessionID string
+}
+
+func appendCapped(b *strings.Builder, chunk string, truncated *bool) {
+	if *truncated || len(chunk) == 0 {
+		return
+	}
+	rem := maxExecStreamBytes - b.Len()
+	if rem <= 0 {
+		*truncated = true
+		return
+	}
+	if len(chunk) > rem {
+		// Walk back to a valid UTF-8 rune boundary so CJK / multi-byte characters are never split.
+		cut := rem
+		for cut > 0 && !utf8.RuneStart(chunk[cut]) {
+			cut--
+		}
+		b.WriteString(chunk[:cut])
+		b.WriteString("\n...[output truncated at 16 MiB]...\n")
+		*truncated = true
+		return
+	}
+	b.WriteString(chunk)
 }
 
 // redactTokenErr strips runtime proxy tokens from *url.Error URLs and error strings
@@ -499,17 +531,48 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 		return nil, fmt.Errorf("send execute_request: %w", err)
 	}
 
+	conn.SetReadLimit(maxWSReadBytes)
 	res := &ExecResult{
 		Images:    map[string][]byte{},
 		KernelID:  kid,
 		SessionID: sid,
 	}
 	var outBuf, errBuf, resBuf strings.Builder
+	var outTrunc, errTrunc bool
+	var curStreamName string
+	var curStreamBuf strings.Builder
+	var curStreamTrunc bool
+	var outputsBytes int
+	appendNBOutput := func(item map[string]any, estBytes int) {
+		if len(res.Outputs) >= maxExecOutputsCount || outputsBytes+estBytes > maxExecOutputsBytes {
+			return
+		}
+		res.Outputs = append(res.Outputs, item)
+		outputsBytes += estBytes
+	}
+	flushStreamOutput := func() {
+		if curStreamName == "" || curStreamBuf.Len() == 0 {
+			curStreamName = ""
+			curStreamBuf.Reset()
+			curStreamTrunc = false
+			return
+		}
+		txt := curStreamBuf.String()
+		appendNBOutput(map[string]any{
+			"output_type": "stream",
+			"name":        curStreamName,
+			"text":        splitNotebookLines(txt),
+		}, len(txt))
+		curStreamName = ""
+		curStreamBuf.Reset()
+		curStreamTrunc = false
+	}
 	gotReply := false
 	gotIdle := false
 
 	for !(gotReply && gotIdle) {
 		if err := execCtx.Err(); err != nil {
+			flushStreamOutput()
 			res.Stdout = outBuf.String()
 			res.Stderr = errBuf.String()
 			res.Result = resBuf.String()
@@ -518,6 +581,7 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 		}
 		mt, payload, rErr := conn.ReadMessage()
 		if rErr != nil {
+			flushStreamOutput()
 			res.Stdout = outBuf.String()
 			res.Stderr = errBuf.String()
 			res.Result = resBuf.String()
@@ -549,25 +613,36 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 		case "stream":
 			name, _ := jm.Content["name"].(string)
 			text, _ := jm.Content["text"].(string)
+			if name != "stderr" {
+				name = "stdout"
+			}
+			if curStreamName != "" && curStreamName != name {
+				flushStreamOutput()
+			}
+			curStreamName = name
+			appendCapped(&curStreamBuf, text, &curStreamTrunc)
 			if name == "stderr" {
-				errBuf.WriteString(text)
+				appendCapped(&errBuf, text, &errTrunc)
 				if opts.OnStderr != nil {
 					opts.OnStderr(text)
 				}
 			} else {
-				outBuf.WriteString(text)
+				appendCapped(&outBuf, text, &outTrunc)
 				if opts.OnStdout != nil {
 					opts.OnStdout(text)
 				}
 			}
 
 		case "execute_result", "display_data":
+			flushStreamOutput()
 			if data, ok := jm.Content["data"].(map[string]any); ok {
 				if tp, ok := data["text/plain"].(string); ok && tp != "" {
-					if resBuf.Len() > 0 {
-						resBuf.WriteByte('\n')
+					if jm.MsgType == "execute_result" {
+						if resBuf.Len() > 0 {
+							resBuf.WriteByte('\n')
+						}
+						resBuf.WriteString(tp)
 					}
-					resBuf.WriteString(tp)
 					if opts.OnDisplay != nil {
 						opts.OnDisplay("text/plain", tp)
 					}
@@ -580,9 +655,37 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 						}
 					}
 				}
+				outData := make(map[string]any, len(data))
+				dataBytes := 0
+				for mime, val := range data {
+					if sv, ok := val.(string); ok {
+						dataBytes += len(sv)
+						if strings.HasPrefix(mime, "text/") || mime == "image/svg+xml" {
+							outData[mime] = splitNotebookLines(sv)
+						} else {
+							outData[mime] = sv
+						}
+					} else {
+						outData[mime] = val
+					}
+				}
+				meta, _ := jm.Content["metadata"].(map[string]any)
+				if meta == nil {
+					meta = map[string]any{}
+				}
+				nbOut := map[string]any{
+					"output_type": jm.MsgType,
+					"data":        outData,
+					"metadata":    meta,
+				}
+				if jm.MsgType == "execute_result" {
+					nbOut["execution_count"] = nil
+				}
+				appendNBOutput(nbOut, dataBytes)
 			}
 
 		case "error":
+			flushStreamOutput()
 			ename, _ := jm.Content["ename"].(string)
 			evalue, _ := jm.Content["evalue"].(string)
 			var tb []string
@@ -598,7 +701,12 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 				res.ExitCode = exitCode
 				if exitCode != 0 && evalue != "" {
 					if _, nErr := strconv.Atoi(strings.TrimSpace(evalue)); nErr != nil {
-						errBuf.WriteString(evalue + "\n")
+						appendCapped(&errBuf, evalue+"\n", &errTrunc)
+						res.Outputs = append(res.Outputs, map[string]any{
+							"output_type": "stream",
+							"name":        "stderr",
+							"text":        splitNotebookLines(evalue + "\n"),
+						})
 						if opts.OnStderr != nil {
 							opts.OnStderr(evalue + "\n")
 						}
@@ -608,7 +716,16 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 				res.ExitCode = 1
 				res.Error = &ExecError{Name: ename, Value: evalue, Traceback: tb}
 				errMsg := formatExecError(res.Error)
-				errBuf.WriteString(errMsg)
+				appendCapped(&errBuf, errMsg, &errTrunc)
+				if tb == nil {
+					tb = []string{}
+				}
+				res.Outputs = append(res.Outputs, map[string]any{
+					"output_type": "error",
+					"ename":       ename,
+					"evalue":      evalue,
+					"traceback":   tb,
+				})
 				if opts.OnStderr != nil {
 					opts.OnStderr(errMsg)
 				}
@@ -638,6 +755,7 @@ func (c *Client) Execute(ctx context.Context, sess *SessionRecord, code string, 
 			}
 		}
 	}
+	flushStreamOutput()
 
 	res.Stdout = outBuf.String()
 	res.Stderr = errBuf.String()

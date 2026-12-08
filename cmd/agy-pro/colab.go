@@ -1002,6 +1002,11 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 	}
 	isNotebook := strings.HasSuffix(strings.ToLower(scriptPath), ".ipynb")
 	if isNotebook {
+		if len(scriptArgs) > 0 {
+			fmt.Fprintf(os.Stderr, "%s notebook runs do not accept trailing arguments (%s); place flags such as --gpu or --in-place before the .ipynb path\n",
+				ui.SRedB.Render(i18n.T("common.error_prefix")), strings.Join(scriptArgs, " "))
+			return 2
+		}
 		if _, nbErr := colab.ValidateNotebookJSON(rawScript); nbErr != nil {
 			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), nbErr)
 			return 2
@@ -1097,6 +1102,9 @@ func cmdColabRun(v *vault.Vault, args []string) int {
 			if dstNB == "" {
 				if inPlace {
 					dstNB = scriptPath
+					if resolved, rErr := filepath.EvalSymlinks(dstNB); rErr == nil && resolved != "" {
+						dstNB = resolved
+					}
 				} else {
 					ext := filepath.Ext(scriptPath)
 					dstNB = strings.TrimSuffix(scriptPath, ext) + ".out" + ext
@@ -1797,16 +1805,17 @@ func cmdColabWatch(v *vault.Vault, args []string) int {
 		// Optional idle auto-stop cost guard: inspect live Jupyter kernel state and terminate VMs
 		// that have been continuously idle longer than autoStopIdle.
 		if autoStopIdle > 0 {
-			now := time.Now().UTC()
 			for _, rec := range store.ListSessionsSorted("") {
 				if rec == nil {
 					continue
 				}
-				fresh, fErr := client.EnsureSessionFresh(ctx, rec, tokProv.Token, store)
+				fCtx, fCancel := context.WithTimeout(ctx, 20*time.Second)
+				fresh, fErr := client.EnsureSessionFresh(fCtx, rec, tokProv.Token, store)
+				fCancel()
 				if fErr != nil || fresh == nil {
 					continue
 				}
-				rep, kErr := client.InspectKernelIdle(ctx, fresh, now)
+				rep, kErr := client.InspectKernelIdle(ctx, fresh, time.Time{})
 				if kErr != nil || rep == nil || !rep.Idle || rep.IdleFor < autoStopIdle {
 					continue
 				}

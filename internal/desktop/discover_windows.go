@@ -136,7 +136,8 @@ func InstallShortcut(agyProBin string) (string, error) {
 	lnkDst := filepath.Join(dir, "Antigravity (agy-pro).lnk")
 	iconPath := FindDesktopBinary()
 	if script, sErr := BuildWindowsShortcutScript(lnkDst, agyProBin, iconPath); sErr == nil {
-		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		encoded := EncodePowerShellUTF16LE(script)
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
 		if err := cmd.Run(); err == nil {
 			if _, statErr := os.Stat(lnkDst); statErr == nil {
 				return lnkDst, nil
@@ -145,13 +146,14 @@ func InstallShortcut(agyProBin string) (string, error) {
 	}
 
 	// Fallback to .cmd launcher on Desktop if PowerShell WScript.Shell is unavailable.
+	// Switch cmd.exe to UTF-8 (chcp 65001) so non-ASCII / CJK user profile paths never mojibake.
 	deskDir := filepath.Join(vault.HomeDir(), "Desktop")
 	if err := os.MkdirAll(deskDir, 0o755); err != nil {
 		return "", err
 	}
 	esc := strings.ReplaceAll(agyProBin, "%", "%%")
 	dst := filepath.Join(deskDir, "Antigravity (agy-pro).cmd")
-	content := fmt.Sprintf("@echo off\r\nstart \"\" /B \"%s\" app %%*\r\n", esc)
+	content := fmt.Sprintf("@echo off\r\nchcp 65001 >nul\r\nstart \"\" /B \"%s\" app %%*\r\n", esc)
 	if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
 		return "", err
 	}

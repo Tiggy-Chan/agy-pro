@@ -892,7 +892,15 @@ func DownloadAndReplace(ctx context.Context, opts Options, rel *ReleaseInfo, goo
 
 func atomicReplaceBinary(tmpPath, targetPath, goos string) error {
 	if goos == "windows" || runtime.GOOS == "windows" {
-		oldPath := targetPath + ".old"
+		// Sweep any unlocked stale .old* files left behind by earlier updates.
+		if matches, gErr := filepath.Glob(targetPath + ".old*"); gErr == nil {
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+		}
+		// Use a unique per-PID staging suffix so a still-locked .old from a running MCP/sidecar
+		// never blocks a subsequent self-update.
+		oldPath := fmt.Sprintf("%s.old.%d", targetPath, os.Getpid())
 		_ = os.Remove(oldPath)
 		if _, err := os.Stat(targetPath); err == nil {
 			if err := os.Rename(targetPath, oldPath); err != nil {
@@ -904,7 +912,7 @@ func atomicReplaceBinary(tmpPath, targetPath, goos string) error {
 			_ = os.Rename(oldPath, targetPath)
 			return fmt.Errorf("install updated binary: %w", err)
 		}
-		_ = os.Remove(oldPath) // best-effort cleanup (Windows removes on next launch if locked)
+		_ = os.Remove(oldPath) // best-effort cleanup (Windows removes on next update if locked)
 		return nil
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {

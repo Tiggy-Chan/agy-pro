@@ -79,6 +79,8 @@ func cmdApp(v *vault.Vault, args []string) int {
 			noAutoSwitch = true
 		case a == "--install-shortcut":
 			installShortcut = true
+		case strings.HasPrefix(a, "-psn_"):
+			// Ignore macOS LaunchServices process serial number flag when opened via .app bundle
 		default:
 			if strings.HasPrefix(a, "-") {
 				fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
@@ -153,7 +155,7 @@ func cmdApp(v *vault.Vault, args []string) int {
 		}
 		chosen = matched
 	} else {
-		picked, _ := router.PickDrainWithReserve(order, st, quotas, true, effReserve, now)
+		picked, _ := router.Pick(order, st, quotas, false, effReserve, now)
 		if picked != "" {
 			chosen = picked
 		} else if st.Active != "" && accounts[st.Active] != nil {

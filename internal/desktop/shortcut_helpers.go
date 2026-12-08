@@ -1,11 +1,13 @@
 package desktop
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
@@ -81,8 +83,29 @@ func BuildDarwinAppBundle(destAppDir, agyProBin, iconSrc string) error {
 	return nil
 }
 
+// psSingleQuote escapes ASCII and Unicode smart single-quote delimiters recognized by
+// Windows PowerShell 5.1 (', U+2018, U+2019, U+201A, U+201B) inside single-quoted literals.
 func psSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	esc := strings.NewReplacer(
+		"'", "''",
+		"\u2018", "\u2018\u2018",
+		"\u2019", "\u2019\u2019",
+		"\u201a", "\u201a\u201a",
+		"\u201b", "\u201b\u201b",
+	).Replace(s)
+	return "'" + esc + "'"
+}
+
+// EncodePowerShellUTF16LE encodes a PowerShell script for `-EncodedCommand` (UTF-16LE Base64),
+// completely avoiding Win32 argv quote stripping and OEM codepage corruption on non-ASCII paths.
+func EncodePowerShellUTF16LE(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	raw := make([]byte, len(u16)*2)
+	for i, c := range u16 {
+		raw[i*2] = byte(c)
+		raw[i*2+1] = byte(c >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
 }
 
 // BuildWindowsShortcutScript constructs an injection-safe PowerShell WScript.Shell

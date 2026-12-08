@@ -108,4 +108,57 @@ func TestInspectKernelIdleBusyVsIdle(t *testing.T) {
 	if err != nil || repIdle.Busy || !repIdle.Idle || repIdle.IdleFor != 25*time.Minute {
 		t.Fatalf("expected 25m idle report, got %+v err=%v", repIdle, err)
 	}
+
+	// 3. Restarting / unknown kernel state MUST fail closed (Busy=true, Idle=false)
+	state = "restarting"
+	repRestart, err := c.InspectKernelIdle(context.Background(), sess, now)
+	if err != nil || !repRestart.Busy || repRestart.Idle {
+		t.Fatalf("expected restarting kernel to fail closed, got %+v err=%v", repRestart, err)
+	}
+
+	// 4. Zero kernels (e.g. active colab ssh VM) MUST fail closed (Idle=false)
+	srvEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srvEmpty.Close()
+	repZero, err := c.InspectKernelIdle(context.Background(), &SessionRecord{URL: srvEmpty.URL, Token: "ptok", CreatedAt: now.Add(-2 * time.Hour)}, now)
+	if err != nil || repZero.Idle || repZero.KernelCount != 0 {
+		t.Fatalf("expected 0-kernel SSH VM to fail closed (Idle=false), got %+v err=%v", repZero, err)
+	}
+}
+
+func TestExecuteNotebookHardeningHTMLEscapeSysExitAndCell1Error(t *testing.T) {
+	input := `{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[
+		{"cell_type":"code","metadata":{},"execution_count":null,"outputs":[],"source":["a < b && c > d\n"]},
+		{"cell_type":"code","metadata":{},"execution_count":null,"outputs":[],"source":["import sys; sys.exit(2)"]},
+		{"cell_type":"code","metadata":{},"execution_count":null,"outputs":[],"source":["print('never')"]}
+	]}`
+	c := NewClient()
+	// Cell 1 transport error with zero executed cells MUST leave OutputJSON empty (protect --in-place)
+	resErr, err := c.ExecuteNotebook(context.Background(), &SessionRecord{}, []byte(input), NotebookOptions{
+		ExecuteFn: func(ctx context.Context, code string) (*ExecResult, error) {
+			return nil, context.DeadlineExceeded
+		},
+	})
+	if err == nil || len(resErr.OutputJSON) != 0 {
+		t.Fatalf("expected empty OutputJSON on cell-1 transport failure, got len=%d err=%v", len(resErr.OutputJSON), err)
+	}
+
+	// sys.exit(2) with Error==nil MUST halt execution and preserve raw <, >, & unescaped
+	calls := 0
+	res, err := c.ExecuteNotebook(context.Background(), &SessionRecord{}, []byte(input), NotebookOptions{
+		ExecuteFn: func(ctx context.Context, code string) (*ExecResult, error) {
+			calls++
+			if calls == 1 {
+				return &ExecResult{Stdout: "ok\n"}, nil
+			}
+			return &ExecResult{ExitCode: 2}, nil
+		},
+	})
+	if err != nil || calls != 2 || res.ExitCode != 2 || res.FailedCells != 1 {
+		t.Fatalf("expected sys.exit(2) to halt after cell 2, got calls=%d res=%+v err=%v", calls, res, err)
+	}
+	if strings.Contains(string(res.OutputJSON), `\u003c`) || !strings.Contains(string(res.OutputJSON), `a < b && c > d`) {
+		t.Fatalf("expected raw <, >, & preserved without HTML escaping:\n%s", string(res.OutputJSON))
+	}
 }

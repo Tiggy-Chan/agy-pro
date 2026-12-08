@@ -78,9 +78,10 @@ type model struct {
 	usageDesktop     *usage.Scanner
 	usageRange       usage.RangeKind
 	usageReport      *usage.Report
+	usageAccounts    []usage.AccountDispatchRow
 	usageLoading     bool
 	usageCursor      int
-	usageByWorkspace bool
+	usageViewMode    int // 0=sessions, 1=workspace, 2=account
 	colabStore       *colab.Store
 	colabStatuses    map[string]*colab.AccountStatus
 	colabLoaded      bool
@@ -366,10 +367,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !msg.autoTried && m.usageRange == usage.RangeToday && msg.rep.Total.Calls == 0 {
 			m.usageRange = usage.Range7Days
 			m.usageLoading = true
-			return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
+			return m, scanUsageCmd(m.vault, m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 		}
 		rep := msg.rep
 		m.usageReport = &rep
+		m.usageAccounts = msg.accounts
 		if msg.manual {
 			m.toast = i18n.T("ui.toast.usage_rescanned", rep.ElapsedMs)
 			m.toastStyle = ui.SGood
@@ -596,27 +598,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.tab == tabUsage {
 			switch k {
 			case "left", "h":
-				m.usageRange = (m.usageRange + 2) % 3
+				m.usageRange = stepUsageRange(m.usageRange, -1)
 				m.usageCursor = 0
 				m.usageLoading = true
 				m.toast = ""
-				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
+				return m, scanUsageCmd(m.vault, m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 			case "right", "l", "t":
-				m.usageRange = (m.usageRange + 1) % 3
+				m.usageRange = stepUsageRange(m.usageRange, +1)
 				m.usageCursor = 0
 				m.usageLoading = true
 				m.toast = ""
-				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, false)
+				return m, scanUsageCmd(m.vault, m.usageScanner, m.usageDesktop, m.usageRange, true, false)
 			case "r":
 				m.usageLoading = true
 				m.toast = i18n.T("ui.toast.usage_scanning")
 				m.toastStyle = ui.SHeadDim
-				return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, true, true)
+				return m, scanUsageCmd(m.vault, m.usageScanner, m.usageDesktop, m.usageRange, true, true)
 			case "v":
-				m.usageByWorkspace = !m.usageByWorkspace
-				if m.usageByWorkspace {
+				m.usageViewMode = (m.usageViewMode + 1) % 3
+				switch m.usageViewMode {
+				case 1:
 					m.toast = i18n.T("ui.toast.usage_ws")
-				} else {
+				case 2:
+					m.toast = i18n.T("ui.toast.usage_acct")
+				default:
 					m.toast = i18n.T("ui.toast.usage_sess")
 				}
 				m.toastStyle = ui.SHeadDim
@@ -638,14 +643,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "enter":
-				if m.usageReport != nil && m.usageCursor < len(m.usageReport.BySession) {
+				if m.usageViewMode == 0 && m.usageReport != nil && m.usageCursor < len(m.usageReport.BySession) {
 					sel := m.usageReport.BySession[m.usageCursor]
 					m.result = Result{Action: ActionResume, ConversationID: sel.ConvID, UseNextAccount: false}
 					return m, tea.Quit
 				}
 				return m, nil
 			case "ctrl+n":
-				if m.usageReport != nil && m.usageCursor < len(m.usageReport.BySession) {
+				if m.usageViewMode == 0 && m.usageReport != nil && m.usageCursor < len(m.usageReport.BySession) {
 					sel := m.usageReport.BySession[m.usageCursor]
 					m.result = Result{Action: ActionResume, ConversationID: sel.ConvID, UseNextAccount: true}
 					return m, tea.Quit
@@ -791,6 +796,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					s.Active = chosen
 					s.Order = ord
 					delete(s.Cooldowns, chosen)
+					delete(s.PoolCooldowns, chosen)
 				})
 				m.result = Result{Action: ActionLaunch, Email: chosen}
 				return m, tea.Quit
@@ -805,11 +811,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					s.Active = chosen
 					s.Order = ord
 					delete(s.Cooldowns, chosen)
+					delete(s.PoolCooldowns, chosen)
 				})
 				m.reload()
 				m.toast = i18n.T("ui.toast.set_active", m.dispEmail(chosen))
 				m.toastStyle = ui.SGood
 			}
+			return m, nil
+
+		case "b":
+			nextStrat := vault.StrategyBalanced
+			if vault.EffectiveStrategy(m.state) == vault.StrategyBalanced {
+				nextStrat = vault.StrategyDrain
+			}
+			_ = m.vault.UpdateState(func(s *vault.State) {
+				s.Strategy = nextStrat
+			})
+			m.reload()
+			if nextStrat == vault.StrategyBalanced {
+				m.toast = i18n.T("ui.toast.strategy_balanced")
+			} else {
+				m.toast = i18n.T("ui.toast.strategy_drain")
+			}
+			m.toastStyle = ui.SGood
 			return m, nil
 
 		case "r":
@@ -839,6 +863,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "c":
 			_ = m.vault.UpdateState(func(s *vault.State) {
 				s.Cooldowns = map[string]*vault.Cooldown{}
+				s.PoolCooldowns = map[string]map[string]*vault.Cooldown{}
 				for e, q := range s.Quotas {
 					if q != nil && ((q.H5Rem != nil && *q.H5Rem <= 0.5) ||
 						(q.D7Rem != nil && *q.D7Rem <= 0.5) ||
@@ -936,7 +961,7 @@ func (m model) switchTab(target int) (tea.Model, tea.Cmd) {
 	case tabUsage:
 		if m.usageReport == nil && !m.usageLoading {
 			m.usageLoading = true
-			return m, scanUsageCmd(m.usageScanner, m.usageDesktop, m.usageRange, false, false)
+			return m, scanUsageCmd(m.vault, m.usageScanner, m.usageDesktop, m.usageRange, false, false)
 		}
 		return m, nil
 	case tabColab:
@@ -974,12 +999,9 @@ func (m model) View() string {
 	innerW := cardW - 6
 
 	now := float64(time.Now().UnixNano()) / 1e9
-	readyCount := 0
+	dp := router.SummarizeDualPool(m.order, m.state, m.quotas, now)
 	oldestAt := 0.0
 	for _, e := range m.order {
-		if ok, _ := router.AccountAvailability(e, m.state, m.quotas, now); ok {
-			readyCount++
-		}
 		if q := m.quotas[e]; q != nil && q.At > 0 && (oldestAt == 0 || q.At < oldestAt) {
 			oldestAt = q.At
 		}
@@ -1009,8 +1031,18 @@ func (m model) View() string {
 	var headerLine string
 	switch m.tab {
 	case tabPool:
-		rightHead := ui.SGoodB.Render(fmt.Sprintf("%d/%d ready", readyCount, len(m.order)))
-		metaParts := []string{}
+		gReadyStyle := ui.SGoodB
+		if dp.GeminiReady == 0 {
+			gReadyStyle = ui.SRedB
+		}
+		cReadyStyle := ui.SGoodB
+		if dp.ClaudeReady == 0 {
+			cReadyStyle = ui.SRedB
+		}
+		rightHead := gReadyStyle.Render(fmt.Sprintf("G %d/%d", dp.GeminiReady, dp.TotalAccounts)) +
+			ui.SDim.Render(" · ") +
+			cReadyStyle.Render(fmt.Sprintf("C %d/%d", dp.ClaudeReady, dp.TotalAccounts))
+		metaParts := []string{ui.SAccent.Render(vault.EffectiveStrategy(m.state))}
 		if m.state.ReservePct > 0 {
 			metaParts = append(metaParts, ui.SDim.Render(fmt.Sprintf("reserve %.0f%%", m.state.ReservePct)))
 		}
@@ -1061,8 +1093,8 @@ func (m model) View() string {
 			headerLine += "  " + rightHead
 		}
 	case tabUsage:
-		rangePills := make([]string, 0, 3)
-		for _, rk := range []usage.RangeKind{usage.RangeToday, usage.Range7Days, usage.RangeAll} {
+		rangePills := make([]string, 0, len(usageRangeOrder))
+		for _, rk := range usageRangeOrder {
 			if rk == m.usageRange {
 				rangePills = append(rangePills, ui.SAccentB.Render("["+rk.Label()+"]"))
 			} else {
@@ -1125,8 +1157,12 @@ func (m model) View() string {
 			isSel := i == m.cursor
 			isActive := e == m.state.Active
 			q := m.quotas[e]
-			ok, _ := router.AccountAvailability(e, m.state, m.quotas, now)
-			kind := router.StatusKind(e, m.state, m.quotas, now)
+			gOK, _ := router.AccountAvailabilityForPool(e, router.PoolGemini, m.state, m.quotas, now)
+			cOK, _ := router.AccountAvailabilityForPool(e, router.PoolClaude, m.state, m.quotas, now)
+			gKind := router.PoolStatusKind(e, router.PoolGemini, m.state, m.quotas, now)
+			cKind := router.PoolStatusKind(e, router.PoolClaude, m.state, m.quotas, now)
+			gCDRem, _ := router.PoolCooldownRemaining(e, router.PoolGemini, m.state, now)
+			cCDRem, _ := router.PoolCooldownRemaining(e, router.PoolClaude, m.state, now)
 
 			// Selection + priority + active dot
 			ptr := " "
@@ -1146,7 +1182,7 @@ func (m model) View() string {
 				emailCell = ui.SAccentB.Render(shownEmail)
 			case isActive:
 				emailCell = ui.SBold.Render(shownEmail)
-			case !ok:
+			case !gOK && !cOK:
 				emailCell = ui.SDim.Render(shownEmail)
 			}
 
@@ -1163,14 +1199,55 @@ func (m model) View() string {
 				g7Cell = ui.RenderBar(nil, barW)
 				claudeCell = ui.SDim.Render("-/-")
 			}
+			if !m.refreshing[e] && cCDRem > 0 {
+				claudeCell = ui.SAmber.Render("❄" + vault.FmtDuration(cCDRem))
+			}
 
-			badge := renderStatusBadge(isActive, ok, kind, q, m.state.ReservePct, m.refreshing[e])
+			badge := renderStatusBadge(isActive, gOK, gKind, q, m.state.ReservePct, m.refreshing[e])
+			if !m.refreshing[e] {
+				if gOK && !cOK {
+					if cCDRem > 0 {
+						badge += " " + ui.SAmber.Render("C❄"+vault.FmtDuration(cCDRem))
+					} else if cKind == "7d" || cKind == "5h" {
+						badge += " " + ui.SAmber.Render("C·"+strings.ToUpper(cKind))
+					}
+				} else if !gOK && cOK {
+					if gCDRem > 0 {
+						badge = ui.BadgeCooling.Render("G❄"+vault.FmtDuration(gCDRem)) + " " + ui.SGood.Render("C✓")
+					} else {
+						badge += " " + ui.SGood.Render("C✓")
+					}
+				}
+			}
 			if compact {
 				rows = append(rows, []string{idxCell, emailCell, g5Cell, g7Cell, badge})
 			} else {
 				rows = append(rows, []string{idxCell, emailCell, g5Cell, g7Cell, claudeCell, badge})
 			}
 		}
+
+		// Dual-pool aggregate totals strip
+		gSum := ui.SHeadDim.Render("Gemini ") + ui.SGoodB.Render(fmt.Sprintf("%d/%d", dp.GeminiReady, dp.TotalAccounts))
+		if dp.GeminiKnown > 0 {
+			gSum += ui.SDim.Render(fmt.Sprintf(" (5h Σ%.0f%% · 7d Σ%.0f%%)", dp.Gemini5hSum, dp.Gemini7dSum))
+		}
+		if dp.GeminiCooling > 0 {
+			gSum += " " + ui.SAmber.Render(fmt.Sprintf("❄%d", dp.GeminiCooling))
+		}
+		cSum := ui.SHeadDim.Render("Claude ") + ui.SGoodB.Render(fmt.Sprintf("%d/%d", dp.ClaudeReady, dp.TotalAccounts))
+		if dp.ClaudeKnown > 0 {
+			cSum += ui.SDim.Render(fmt.Sprintf(" (5h Σ%.0f%% · 7d Σ%.0f%%)", dp.Claude5hSum, dp.Claude7dSum))
+		}
+		if dp.ClaudeCooling > 0 {
+			cSum += " " + ui.SAmber.Render(fmt.Sprintf("❄%d", dp.ClaudeCooling))
+		}
+		dualOneLine := "  " + gSum + ui.SDim.Render("   │   ") + cSum
+		if lipgloss.Width(dualOneLine) <= innerW {
+			body.WriteString(dualOneLine + "\n")
+		} else {
+			body.WriteString("  " + gSum + "\n  " + cSum + "\n")
+		}
+		body.WriteString(ui.Hairline(innerW) + "\n")
 
 		if compact {
 			headers := []string{"", "ACCOUNT", "GEMINI 5H", "GEMINI 7D", "STATUS"}
@@ -1246,6 +1323,7 @@ func (m model) View() string {
 			ui.KeyHint("s", i18n.T("ui.key.set_active")),
 			ui.KeyHint("r/R", i18n.T("ui.key.refresh_all_one")),
 			ui.KeyHint("J/K", i18n.T("ui.key.reorder")),
+			ui.KeyHint("b", i18n.T("ui.key.strategy")),
 			ui.KeyHint("+/-", i18n.T("ui.key.reserve")),
 			ui.KeyHint("[/]/a", i18n.T("ui.key.compact")),
 			ui.KeyHint("c", i18n.T("ui.key.clear_cd")),
@@ -1539,6 +1617,9 @@ func (m model) renderDetailStrip(email string, now float64, width int) string {
 		if q.D7Reset > 0 {
 			resetParts = append(resetParts, "G7d ↻ "+vault.FmtLocalTime(q.D7Reset))
 		}
+		if q.C5Reset > 0 && q.C5Used != nil && *q.C5Used > 0 {
+			resetParts = append(resetParts, "C5h ↻ "+vault.FmtLocalTime(q.C5Reset))
+		}
 		if q.C7Reset > 0 && q.C7Used != nil && *q.C7Used > 0 {
 			resetParts = append(resetParts, "C7d ↻ "+vault.FmtLocalTime(q.C7Reset))
 		}
@@ -1562,8 +1643,22 @@ func (m model) renderDetailStrip(email string, now float64, width int) string {
 			}
 		}
 	}
+	var cdParts []string
 	if cd := m.state.Cooldowns[email]; cd != nil && cd.Until > now {
-		tokInfo += "  " + ui.SAmber.Render(i18n.T("ui.detail.cooling_rem", vault.FmtDuration(cd.Until-now), cd.Reason))
+		cdParts = append(cdParts, i18n.T("ui.detail.cooling_rem", vault.FmtDuration(cd.Until-now), cd.Reason))
+	}
+	if m.state.PoolCooldowns != nil {
+		if pm := m.state.PoolCooldowns[email]; pm != nil {
+			if cd := pm[string(router.PoolGemini)]; cd != nil && cd.Until > now {
+				cdParts = append(cdParts, "G❄ "+vault.FmtDuration(cd.Until-now)+" ("+cd.Reason+")")
+			}
+			if cd := pm[string(router.PoolClaude)]; cd != nil && cd.Until > now {
+				cdParts = append(cdParts, "C❄ "+vault.FmtDuration(cd.Until-now)+" ("+cd.Reason+")")
+			}
+		}
+	}
+	if len(cdParts) > 0 {
+		tokInfo += "  " + ui.SAmber.Render(strings.Join(cdParts, " · "))
 	} else if q != nil && q.Error != "" {
 		tokInfo += "  " + ui.SAmber.Render("! "+q.Error)
 	}

@@ -127,8 +127,23 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		files["sidecars/colab-guard/sidecar.json"] = append(sb, '\n')
 	}
 
-	written := make([]string, 0, len(files))
-	for rel, content := range files {
+	// Write auxiliary files first in deterministic order and write plugin.json LAST
+	// so an interrupted install never advertises a half-written new version.
+	orderedPaths := []string{
+		"mcp_config.json",
+		"assets/logo.svg",
+		"README.md",
+		"rules/AGENTS.md",
+		"skills/agy-pro-colab/SKILL.md",
+	}
+	if opts.WithSidecar {
+		orderedPaths = append(orderedPaths, "sidecars/colab-guard/sidecar.json")
+	}
+	orderedPaths = append(orderedPaths, "plugin.json")
+
+	written := make([]string, 0, len(orderedPaths))
+	for _, rel := range orderedPaths {
+		content := files[rel]
 		full := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return nil, err

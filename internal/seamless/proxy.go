@@ -44,6 +44,7 @@ type Options struct {
 	UpstreamProxy  func(*http.Request) (*url.URL, error)
 	LogPath        string
 	TempDir        string
+	OnDispatch     func(email, pool, model string)
 }
 
 type Proxy struct {
@@ -61,6 +62,7 @@ type Proxy struct {
 	upstreamByAcc  map[string]*http.Transport
 	provider       TokenProvider
 	interceptHosts map[string]bool
+	onDispatch     func(email, pool, model string)
 
 	logMu   sync.Mutex
 	logFile *os.File
@@ -142,6 +144,7 @@ func Start(opts Options) (*Proxy, error) {
 		upstreamByAcc:  make(map[string]*http.Transport),
 		provider:       opts.Provider,
 		interceptHosts: hosts,
+		onDispatch:     opts.OnDispatch,
 		logFile:        logF,
 		projectByAcc:   make(map[string]string),
 	}
@@ -292,11 +295,14 @@ func (p *Proxy) Close() {
 }
 
 func (p *Proxy) logf(format string, args ...any) {
-	if p == nil || p.logFile == nil {
+	if p == nil {
 		return
 	}
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
+	if p.logFile == nil {
+		return
+	}
 	ts := time.Now().Format("15:04:05.000")
 	_, _ = fmt.Fprintf(p.logFile, "[%s] "+format+"\n", append([]any{ts}, args...)...)
 }
@@ -308,7 +314,7 @@ type proxyLogWriter struct {
 }
 
 func (w *proxyLogWriter) Write(b []byte) (int, error) {
-	if w.p == nil || w.p.logFile == nil {
+	if w.p == nil {
 		return len(b), nil
 	}
 	w.p.logMu.Lock()
@@ -518,9 +524,11 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	poolProv, hasPoolProv := p.provider.(PoolTokenProvider)
+	cdProv, hasCDProv := p.provider.(CooldownTokenProvider)
+	reqModel := extractModelFromRequest(r, bodyBytes)
 	reqPool := router.PoolAny
-	if model := extractModelFromRequest(r, bodyBytes); model != "" {
-		reqPool = router.ClassifyModelPool(model)
+	if reqModel != "" {
+		reqPool = router.ClassifyModelPool(reqModel)
 	}
 
 	refreshedEmails := map[string]bool{}
@@ -550,12 +558,15 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		reqBody := bodyBytes
+		cachedProj := p.getAccountProject(email)
+		sentHeaderProj := r.Header.Get("X-Goog-User-Project")
+		if sentHeaderProj != "" && cachedProj != "" {
+			sentHeaderProj = cachedProj
+		}
 		isJSON := strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && len(bodyBytes) > 0
-		if isJSON {
-			if cachedProj := p.getAccountProject(email); cachedProj != "" {
-				if rewritten, changed := rewriteJSONProject(bodyBytes, cachedProj); changed {
-					reqBody = rewritten
-				}
+		if isJSON && cachedProj != "" {
+			if rewritten, changed := rewriteJSONProject(bodyBytes, cachedProj); changed {
+				reqBody = rewritten
 			}
 		}
 
@@ -605,41 +616,76 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Case 2b: Cross-account project mismatch (HTTP 403 on switched account's request carrying old project ID)
-		if resp.StatusCode == http.StatusForbidden && isJSON {
+		if resp.StatusCode == http.StatusForbidden && isCodeAssistHost(r.Host) && (isJSON || sentHeaderProj != "") {
 			if targetProj := p.resolveAccountProject(r.Context(), r.Host, email, token, r.Header); targetProj != "" {
-				if rewritten, changed := rewriteJSONProject(reqBody, targetProj); changed {
+				rewritten := reqBody
+				changed := false
+				if isJSON {
+					rewritten, changed = rewriteJSONProject(reqBody, targetProj)
+				}
+				if changed || (sentHeaderProj != "" && sentHeaderProj != targetProj) {
 					p.logf("PROJECT REWRITE acct=%s -> project=%s on %s", email, targetProj, r.URL.Path)
 					_ = resp.Body.Close()
 					resp2, br2, err2 := p.sendUpstream(r, email, rewritten, true, token)
-					if err2 == nil {
-						_, peekErr2 := br2.Peek(1)
-						bodyEmpty2 := errors.Is(peekErr2, io.EOF)
-						grpcStatus2, grpcMsg2 := extractGrpcStatus(resp2, bodyEmpty2)
-						resp, br, bodyEmpty, grpcStatus, grpcMsg = resp2, br2, bodyEmpty2, grpcStatus2, grpcMsg2
-						p.logf("RPC(after project rewrite) %s%s acct=%s http=%d grpc=%q", r.Host, r.URL.Path, email, resp.StatusCode, grpcStatus)
+					if err2 != nil {
+						lastErr = err2
+						break
 					}
+					_, peekErr2 := br2.Peek(1)
+					bodyEmpty2 := errors.Is(peekErr2, io.EOF)
+					grpcStatus2, grpcMsg2 := extractGrpcStatus(resp2, bodyEmpty2)
+					resp, br, bodyEmpty, grpcStatus, grpcMsg = resp2, br2, bodyEmpty2, grpcStatus2, grpcMsg2
+					p.logf("RPC(after project rewrite) %s%s acct=%s http=%d grpc=%q", r.Host, r.URL.Path, email, resp.StatusCode, grpcStatus)
 				}
 			}
 		}
 
 		// Case 3: Quota 429 / gRPC 8 RESOURCE_EXHAUSTED before any response payload bytes emitted!
 		if isQuotaExhausted(resp.StatusCode, grpcStatus, grpcMsg, bodyEmpty) {
+			var plain429 []byte
+			if !bodyEmpty {
+				origBR := br
+				raw429, rErr := io.ReadAll(io.LimitReader(origBR, 64<<10))
+				if len(raw429) > 0 {
+					// Preserve origBR (not raw resp.Body) so buffered bytes ahead of LimitReader are never lost!
+					br = bufio.NewReader(io.MultiReader(bytes.NewReader(raw429), origBR))
+					if rErr == nil {
+						plain429 = decodeMaybeGzip(raw429, resp.Header.Get("Content-Encoding"))
+					}
+				}
+			}
+			hint := ParseRetryHint(resp, plain429, grpcMsg, time.Now())
+			reason := fmt.Sprintf("http=%d grpc=%s", resp.StatusCode, grpcStatus)
+			if hint.ErrorReason != "" {
+				reason += " " + hint.ErrorReason
+			}
+
 			if attempt+1 < maxAttempts {
-				reason := fmt.Sprintf("http=%d grpc=%s", resp.StatusCode, grpcStatus)
 				var nextEmail, nextTok string
 				var switched bool
-				if hasPoolProv && reqPool != router.PoolAny {
+				if hasCDProv {
+					nextEmail, nextTok, switched = cdProv.FailoverForPoolWithCooldown(email, reqPool, hint.CooldownSec, reason)
+				} else if hasPoolProv && reqPool != router.PoolAny {
 					nextEmail, nextTok, switched = poolProv.FailoverForPool(email, reqPool, reason)
 				} else {
 					nextEmail, nextTok, switched = p.provider.Failover(email, reason)
 				}
 				if switched {
-					p.closeAccountTransport(email)
-					p.logf("SEAMLESS SWITCH %s -> %s on %s (pool=%s %s)", email, nextEmail, r.URL.Path, reqPool, reason)
+					// Keep account's HTTP/2 transport alive during Claude-only failover so concurrent Gemini streams aren't disrupted.
+					if reqPool != router.PoolClaude {
+						p.closeAccountTransport(email)
+					}
+					p.logf("SEAMLESS SWITCH %s -> %s on %s (pool=%s cooldown=%s src=%s %s)",
+						email, nextEmail, r.URL.Path, reqPool, vault.FmtDuration(float64(hint.CooldownSec)), hint.Source, reason)
 					_ = resp.Body.Close()
 					overrideEmail, overrideToken = nextEmail, nextTok
 					continue
 				}
+			} else if hasCDProv && maxAttempts > 1 {
+				// Persist parsed cooldown for the final exhausted account too so status/routing doesn't leave it READY.
+				cdProv.RecordPoolCooldown(email, reqPool, hint.CooldownSec, reason)
+				p.logf("COOLDOWN RECORDED %s on %s (pool=%s cooldown=%s src=%s %s)",
+					email, r.URL.Path, reqPool, vault.FmtDuration(float64(hint.CooldownSec)), hint.Source, reason)
 			}
 			// No alternative account available -> deliver this 429 cleanly to agy
 			lastResp, lastReader = resp, br
@@ -658,15 +704,23 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 		// Passively sync live Gemini & Claude/GPT quotas from official retrieveUserQuotaSummary 200 responses
 		// (zero extra API calls sent to Google).
 		if hasPoolProv && resp.StatusCode == http.StatusOK && strings.Contains(r.URL.Path, "retrieveUserQuotaSummary") && !bodyEmpty {
-			if rawBody, rErr := io.ReadAll(io.LimitReader(br, 256<<10)); rErr == nil {
-				if plain := decodeMaybeGzip(rawBody, resp.Header.Get("Content-Encoding")); len(plain) > 0 {
-					if q := quota.ParseQuotaSummaryJSON(plain, float64(time.Now().UnixNano())/1e9); q != nil && q.Error == "" {
-						poolProv.ObserveQuota(email, q)
+			origBR := br
+			rawBody, rErr := io.ReadAll(io.LimitReader(origBR, 256<<10))
+			if len(rawBody) > 0 {
+				// Re-wrap with origBR so any bytes prefetched into origBR's 8 KiB buffer remain intact!
+				br = bufio.NewReader(io.MultiReader(bytes.NewReader(rawBody), origBR))
+				if rErr == nil {
+					if plain := decodeMaybeGzip(rawBody, resp.Header.Get("Content-Encoding")); len(plain) > 0 {
+						if q := quota.ParseQuotaSummaryJSON(plain, float64(time.Now().UnixNano())/1e9); q != nil && q.Error == "" {
+							poolProv.ObserveQuota(email, q)
+						}
 					}
 				}
-				// Re-wrap buffered bytes so the client receives the exact unmodified response
-				br = bufio.NewReader(io.MultiReader(bytes.NewReader(rawBody), resp.Body))
 			}
+		}
+
+		if p.onDispatch != nil && resp.StatusCode == http.StatusOK && (grpcStatus == "" || grpcStatus == "0") && isInferenceRequest(r.URL.Path) {
+			p.onDispatch(email, string(reqPool), reqModel)
 		}
 
 		// Success or non-quota response -> stream immediately to agy with zero buffering delay!
@@ -773,6 +827,11 @@ func (p *Proxy) sendUpstream(r *http.Request, accountEmail string, bodyBytes []b
 	if overrideToken != "" {
 		upReq.Header.Set("Authorization", "Bearer "+overrideToken)
 	}
+	if upReq.Header.Get("X-Goog-User-Project") != "" && accountEmail != "" {
+		if proj := p.getAccountProject(accountEmail); proj != "" {
+			upReq.Header.Set("X-Goog-User-Project", proj)
+		}
+	}
 
 	resp, err := p.transportFor(accountEmail).RoundTrip(upReq)
 	if err != nil {
@@ -856,20 +915,22 @@ func isQuotaExhausted(statusCode int, grpcStatus, grpcMsg string, bodyEmpty bool
 }
 
 func (p *Proxy) setAccountProject(email, proj string) {
-	if email == "" || proj == "" {
+	key := strings.ToLower(strings.TrimSpace(email))
+	if key == "" || proj == "" {
 		return
 	}
 	p.projMu.Lock()
-	p.projectByAcc[email] = proj
+	p.projectByAcc[key] = proj
 	p.projMu.Unlock()
 }
 
 func (p *Proxy) getAccountProject(email string) string {
-	if email == "" {
+	key := strings.ToLower(strings.TrimSpace(email))
+	if key == "" {
 		return ""
 	}
 	p.projMu.Lock()
-	proj := p.projectByAcc[email]
+	proj := p.projectByAcc[key]
 	p.projMu.Unlock()
 	return proj
 }
@@ -898,11 +959,27 @@ func (p *Proxy) resolveAccountProject(ctx context.Context, host, email, token st
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if proj := extractProjectFromJSON(raw); proj != "" {
+	if proj := extractProjectFromJSON(decodeMaybeGzip(raw, resp.Header.Get("Content-Encoding"))); proj != "" {
 		p.setAccountProject(email, proj)
 		return proj
 	}
 	return ""
+}
+
+func isCodeAssistHost(hostPort string) bool {
+	host := strings.ToLower(strings.TrimSpace(hostPort))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.Contains(host, "cloudcode-pa") || host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func isInferenceRequest(urlPath string) bool {
+	low := strings.ToLower(urlPath)
+	return strings.Contains(low, "generatecontent") ||
+		strings.Contains(low, "predictionservice") ||
+		strings.Contains(low, "streamgenerate") ||
+		strings.Contains(low, "/generate")
 }
 
 func extractModelFromRequest(r *http.Request, bodyBytes []byte) string {
@@ -953,6 +1030,10 @@ func decodeMaybeGzip(raw []byte, contentEncoding string) []byte {
 	defer gr.Close()
 	out, err := io.ReadAll(io.LimitReader(gr, 512<<10))
 	if err != nil {
+		// Preserve partial decompressed payload when peeking truncated gzip streams (e.g. loadCodeAssist >4 KiB).
+		if errors.Is(err, io.ErrUnexpectedEOF) && len(out) > 0 {
+			return out
+		}
 		return raw
 	}
 	return out
@@ -970,15 +1051,23 @@ func extractProjectFromJSON(raw []byte) string {
 }
 
 func rewriteJSONProject(raw []byte, newProject string) ([]byte, bool) {
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return raw, false
 	}
-	cur, has := m["project"].(string)
-	if !has || cur == newProject {
+	curRaw, has := m["project"]
+	if !has {
 		return raw, false
 	}
-	m["project"] = newProject
+	var cur string
+	if err := json.Unmarshal(curRaw, &cur); err != nil || cur == newProject {
+		return raw, false
+	}
+	encProj, err := json.Marshal(newProject)
+	if err != nil {
+		return raw, false
+	}
+	m["project"] = encProj
 	out, err := json.Marshal(m)
 	if err != nil {
 		return raw, false

@@ -95,6 +95,9 @@ func cmdHandoff(args []string) int {
 		fmt.Print(" + summary")
 	}
 	fmt.Println(")")
+	if res.SummaryWarning != "" {
+		fmt.Fprintf(os.Stderr, "  %s summary sync warning: %s\n", ui.SAmber.Render("!"), res.SummaryWarning)
+	}
 	if !res.DryRun {
 		if res.ToSurface == sessions.SurfaceDesktop {
 			fmt.Printf("  %s %s\n", ui.SDim.Render("·"), ui.SDim.Render("Open or restart Antigravity Desktop (`agy-pro app`) to continue this session."))

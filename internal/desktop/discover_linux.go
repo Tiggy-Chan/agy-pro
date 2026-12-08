@@ -137,8 +137,9 @@ func InstallShortcut(agyProBin string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	// Escape per Freedesktop Desktop Entry Exec specification: \, ", `, $ and % -> %%.
-	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", "$", `\$`, "%", "%%").Replace(agyProBin)
+	// Two-level escape per Freedesktop Desktop Entry Spec: key-file string unescaping runs BEFORE
+	// Exec quote unescaping, so \ -> \\\\, " -> \\", ` -> \\`, $ -> \\$, and % -> %%.
+	esc := strings.NewReplacer(`\`, `\\\\`, `"`, `\\"`, "`", "\\\\`", "$", `\\$`, "%", "%%").Replace(agyProBin)
 	dst := filepath.Join(dir, "agy-pro-antigravity.desktop")
 	content := fmt.Sprintf(`[Desktop Entry]
 Name=Antigravity (agy-pro)

@@ -156,6 +156,10 @@ func TestBuildDarwinAppBundleAndWindowsShortcutScript(t *testing.T) {
 	if !strings.Contains(ps, `'C:\Users\O''Brien\Antigravity.lnk'`) || !strings.Contains(ps, `$sc.WindowStyle = 7`) || !strings.Contains(ps, `Antigravity.exe,0`) {
 		t.Fatalf("unexpected PowerShell script: %s", ps)
 	}
+	psSmart, err := BuildWindowsShortcutScript("C:\\Users\\O\u2019Brien\\App.lnk", "C:\\agy-pro.exe", "")
+	if err != nil || !strings.Contains(psSmart, "O\u2019\u2019Brien") || EncodePowerShellUTF16LE(psSmart) == "" {
+		t.Fatalf("expected Unicode smart single quote escaped & UTF-16LE encoded: %q err=%v", psSmart, err)
+	}
 	if _, err := BuildWindowsShortcutScript("a\nb.lnk", "agy-pro.exe", ""); err == nil {
 		t.Fatalf("expected control char rejection")
 	}

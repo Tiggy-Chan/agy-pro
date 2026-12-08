@@ -139,4 +139,20 @@ func TestHandoffSessionCLIToDesktopAndIdleLockGuard(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("expected --force handoff to succeed, got %v", err)
 	}
+
+	// 5. Security hardening: reject path-traversal and empty ConvIDs before touching disk
+	for _, bad := range []string{"", ".", "..", "../escape", `a\..\b`, "sub/dir"} {
+		if _, err := HandoffSession(HandoffOptions{
+			ConvID:     bad,
+			ToSurface:  SurfaceDesktop,
+			Force:      true,
+			CLIDir:     cliDir,
+			DesktopDir: deskDir,
+		}); err == nil {
+			t.Fatalf("expected HandoffSession to reject unsafe ConvID %q", bad)
+		}
+	}
+	if _, _, err := resolveSessionInTargets(nil, "abc"); err == nil {
+		t.Fatalf("expected empty targets error without panic")
+	}
 }

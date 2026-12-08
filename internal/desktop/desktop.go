@@ -22,6 +22,7 @@ import (
 
 	"github.com/Tiggy-Chan/agy-pro/internal/runner"
 	"github.com/Tiggy-Chan/agy-pro/internal/seamless"
+	"github.com/Tiggy-Chan/agy-pro/internal/usage"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
@@ -442,10 +443,18 @@ func LaunchDesktop(ctx context.Context, opts LaunchOptions) (int, error) {
 	)
 
 	logPath := filepath.Join(opts.Vault.LogsDir, fmt.Sprintf("desktop-seamless-%d.log", time.Now().Unix()))
+	stateDir := opts.Vault.StateDir
 	proxy, err := seamless.Start(seamless.Options{
 		Provider: prov,
 		LogPath:  logPath,
-		TempDir:  opts.Vault.StateDir,
+		TempDir:  stateDir,
+		OnDispatch: func(email, pool, model string) {
+			usage.AppendDispatchEvent(stateDir, usage.DispatchEvent{
+				Email: email,
+				Pool:  pool,
+				Model: model,
+			})
+		},
 	})
 	if err != nil {
 		return 1, fmt.Errorf("start desktop seamless proxy: %w", err)

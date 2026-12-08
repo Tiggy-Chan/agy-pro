@@ -22,8 +22,28 @@ type RangeKind int
 const (
 	RangeToday RangeKind = iota
 	Range7Days
+	Range30Days
+	RangeMonth
 	RangeAll
+	RangeCustom
 )
+
+func (r RangeKind) Code() string {
+	switch r {
+	case RangeToday:
+		return "today"
+	case Range7Days:
+		return "7d"
+	case Range30Days:
+		return "30d"
+	case RangeMonth:
+		return "month"
+	case RangeCustom:
+		return "custom"
+	default:
+		return "all"
+	}
+}
 
 func (r RangeKind) Label() string {
 	switch r {
@@ -31,9 +51,23 @@ func (r RangeKind) Label() string {
 		return i18n.T("usage.range.today")
 	case Range7Days:
 		return i18n.T("usage.range.7d")
+	case Range30Days:
+		return i18n.T("usage.range.30d")
+	case RangeMonth:
+		return i18n.T("usage.range.month")
+	case RangeCustom:
+		return i18n.T("usage.range.custom")
 	default:
 		return i18n.T("usage.range.all")
 	}
+}
+
+// Window specifies a preset or custom [Since, Until) time range for token usage scanning.
+type Window struct {
+	Kind  RangeKind
+	Since time.Time
+	Until time.Time
+	Label string
 }
 
 type CallRecord struct {
@@ -47,12 +81,14 @@ type CallRecord struct {
 }
 
 type BucketStats struct {
-	Calls      int
-	Input      int64
-	CacheRead  int64
-	CacheWrite int64
-	Output     int64
-	Thinking   int64
+	Calls         int
+	Input         int64
+	CacheRead     int64
+	CacheWrite    int64
+	Output        int64
+	Thinking      int64
+	CostUSD       float64
+	CacheSavedUSD float64
 }
 
 func (b *BucketStats) Add(c CallRecord) {
@@ -62,6 +98,9 @@ func (b *BucketStats) Add(c CallRecord) {
 	b.CacheWrite += c.CacheWrite
 	b.Output += c.Output
 	b.Thinking += c.Thinking
+	cost, saved := EstimateCallCost(c)
+	b.CostUSD += cost
+	b.CacheSavedUSD += saved
 }
 
 func (b BucketStats) TotalInput() int64 {
@@ -109,6 +148,8 @@ func RollupModels(models []ModelRow, maxRows int, otherLabel func(count int) str
 		rest.CacheWrite += mr.Stats.CacheWrite
 		rest.Output += mr.Stats.Output
 		rest.Thinking += mr.Stats.Thinking
+		rest.CostUSD += mr.Stats.CostUSD
+		rest.CacheSavedUSD += mr.Stats.CacheSavedUSD
 	}
 	label := fmt.Sprintf("other (+%d)", len(models)-keep)
 	if otherLabel != nil {
@@ -133,13 +174,15 @@ type WorkspaceRow struct {
 }
 
 type DayBucket struct {
-	Date   string // MM-DD (local date)
-	Tokens int64
-	Calls  int
+	Date    string  `json:"date"`    // MM-DD (local date)
+	Tokens  int64   `json:"tokens"`
+	Calls   int     `json:"calls"`
+	CostUSD float64 `json:"cost_usd"`
 }
 
 type Report struct {
 	Range       RangeKind
+	RangeLabel  string
 	Total       BucketStats
 	ActiveConvs int
 	ByModel     []ModelRow
@@ -148,6 +191,14 @@ type Report struct {
 	Daily       []DayBucket
 	ScannedDBs  int
 	ElapsedMs   int64
+}
+
+// WindowLabel returns the display label for the report's time window.
+func (r Report) WindowLabel() string {
+	if strings.TrimSpace(r.RangeLabel) != "" {
+		return r.RangeLabel
+	}
+	return r.Range.Label()
 }
 
 // RenderSparkline builds a compact Unicode sparkline (▁▂▃▄▅▆▇█, · for zero days)
@@ -230,9 +281,14 @@ func MergeReports(rk RangeKind, reports ...Report) Report {
 		dst.CacheWrite += src.CacheWrite
 		dst.Output += src.Output
 		dst.Thinking += src.Thinking
+		dst.CostUSD += src.CostUSD
+		dst.CacheSavedUSD += src.CacheSavedUSD
 	}
 
 	for _, r := range reports {
+		if out.RangeLabel == "" && r.RangeLabel != "" {
+			out.RangeLabel = r.RangeLabel
+		}
 		addStats(&out.Total, r.Total)
 		out.ScannedDBs += r.ScannedDBs
 		out.ElapsedMs += r.ElapsedMs
@@ -269,6 +325,7 @@ func MergeReports(rk RangeKind, reports ...Report) Report {
 			}
 			cur.Tokens += d.Tokens
 			cur.Calls += d.Calls
+			cur.CostUSD += d.CostUSD
 		}
 	}
 
@@ -625,32 +682,87 @@ func resolveRootFromMap(id string, m map[string]summaryInfo) string {
 }
 
 func cutoffForRange(rk RangeKind, now time.Time) int64 {
+	loc := now.Location()
 	switch rk {
 	case RangeToday:
-		loc := now.Location()
 		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 		return start.Unix()
 	case Range7Days:
 		return now.Add(-7 * 24 * time.Hour).Unix()
+	case Range30Days:
+		return now.Add(-30 * 24 * time.Hour).Unix()
+	case RangeMonth:
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+		return start.Unix()
 	default:
 		return 0
 	}
 }
 
-// Scan aggregates local token usage across all conversations/*.db for the requested range.
+func boundsForWindow(w Window, now time.Time) (sinceUnix int64, untilUnix int64) {
+	if w.Kind == RangeCustom {
+		if !w.Since.IsZero() {
+			sinceUnix = w.Since.Unix()
+		}
+		if !w.Until.IsZero() {
+			untilUnix = w.Until.Unix()
+		}
+		return sinceUnix, untilUnix
+	}
+	return cutoffForRange(w.Kind, now), 0
+}
+
+// Scan aggregates local token usage across all conversations/*.db for the requested preset range.
 // Safe to call concurrently or repeatedly; unchanged DB files are served from in-memory cache.
 func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
+	return s.ScanWindow(Window{Kind: rk}, now)
+}
+
+// ScanWindow aggregates local token usage across conversations/*.db for a preset or custom time window.
+func (s *Scanner) ScanWindow(w Window, now time.Time) Report {
 	t0 := time.Now()
-	rep := Report{Range: rk}
-	cutoff := cutoffForRange(rk, now)
-	trendDays := 7
-	if rk == RangeAll {
-		trendDays = 14
+	if now.IsZero() {
+		now = time.Now()
 	}
+	rep := Report{Range: w.Kind, RangeLabel: w.Label}
+	sinceUnix, untilUnix := boundsForWindow(w, now)
+
 	loc := now.Location()
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	trendCutoff := todayStart.AddDate(0, 0, -(trendDays - 1)).Unix()
-	fileCutoff := cutoff
+	trendEnd := todayStart
+	trendDays := 7
+	switch w.Kind {
+	case Range30Days:
+		trendDays = 30
+	case RangeMonth:
+		trendDays = now.Day()
+		if trendDays < 1 {
+			trendDays = 1
+		}
+	case RangeAll:
+		trendDays = 14
+	case RangeCustom:
+		endRef := now
+		if !w.Until.IsZero() {
+			endRef = w.Until.In(loc).Add(-time.Second)
+		}
+		trendEnd = time.Date(endRef.Year(), endRef.Month(), endRef.Day(), 0, 0, 0, 0, loc)
+		if !w.Since.IsZero() {
+			startDay := time.Date(w.Since.In(loc).Year(), w.Since.In(loc).Month(), w.Since.In(loc).Day(), 0, 0, 0, 0, loc)
+			span := int(trendEnd.Sub(startDay)/(24*time.Hour)) + 1
+			if span < 1 {
+				span = 1
+			}
+			if span > 31 {
+				span = 31
+			}
+			trendDays = span
+		} else {
+			trendDays = 14
+		}
+	}
+	trendCutoff := trendEnd.AddDate(0, 0, -(trendDays - 1)).Unix()
+	fileCutoff := sinceUnix
 	if fileCutoff > 0 && trendCutoff < fileCutoff {
 		fileCutoff = trendCutoff
 	}
@@ -754,11 +866,11 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 	byWorkspace := map[string]*WorkspaceRow{}
 	wsSeenConv := map[string]map[string]bool{}
 
-	// Daily trend buckets (7d for Today/7Days, 14d for All)
+	// Daily trend buckets aligned to the selected window
 	dayIndex := map[string]int{}
 	daily := make([]DayBucket, trendDays)
 	for i := 0; i < trendDays; i++ {
-		d := todayStart.AddDate(0, 0, -(trendDays - 1 - i))
+		d := trendEnd.AddDate(0, 0, -(trendDays - 1 - i))
 		key := d.Format("2006-01-02")
 		daily[i] = DayBucket{Date: d.Format("01-02")}
 		dayIndex[key] = i
@@ -767,14 +879,19 @@ func (s *Scanner) Scan(rk RangeKind, now time.Time) Report {
 	for r := range resCh {
 		rootID := resolveRootFromMap(r.id, summaries)
 		for _, rec := range r.records {
+			costUSD, _ := EstimateCallCost(rec)
 			if rec.Timestamp > 0 {
 				dayKey := time.Unix(rec.Timestamp, 0).In(loc).Format("2006-01-02")
 				if idx, ok := dayIndex[dayKey]; ok {
 					daily[idx].Tokens += rec.Input + rec.CacheRead + rec.CacheWrite + rec.Output
 					daily[idx].Calls++
+					daily[idx].CostUSD += costUSD
 				}
 			}
-			if cutoff > 0 && rec.Timestamp < cutoff {
+			if sinceUnix > 0 && rec.Timestamp < sinceUnix {
+				continue
+			}
+			if untilUnix > 0 && rec.Timestamp >= untilUnix {
 				continue
 			}
 			rep.Total.Add(rec)
