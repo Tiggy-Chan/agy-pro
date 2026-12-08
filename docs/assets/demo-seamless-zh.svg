@@ -386,7 +386,7 @@
       <text x="22" y="443" class="mono-sm" fill="#94A3B8" xml:space="preserve"><tspan fill="#64748B">14:02:18.412</tspan>  POST :streamGenerateContent  <tspan fill="#FBBF24">al***</tspan>  →</text>
       <rect x="382" y="431" width="168" height="16" rx="3" fill="#F87171" fill-opacity="0.24"/>
       <text x="466" y="443" text-anchor="middle" class="mono-sm" font-weight="700" fill="#FCA5A5">429 RESOURCE_EXHAUSTED</text>
-      <text x="22" y="463" class="mono-sm" fill="#FBBF24" xml:space="preserve"><tspan fill="#64748B">14:02:18.414</tspan>  ↻ intercepting in loopback before agy sees error…</text>
+      <text x="22" y="463" class="mono-sm" fill="#FBBF24" xml:space="preserve"><tspan fill="#64748B">14:02:18.414</tspan>  ↻ pool=gemini · 解析 retryDelay=2m5s · 环回代理毫秒热切（agy 零感知）…</text>
     </g>
 
     <!-- Wire Phase 4 (8ms SWAP -> 200 OK, strictly chronological!) -->

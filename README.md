@@ -5,13 +5,14 @@
 <h1 align="center">agy-pro</h1>
 
 <p align="center">
-  <strong>Zero-interruption multi-account pool, seamless 429 hot-swap &amp; live session monitor for Antigravity CLI (<code>agy</code>).</strong>
+  <strong>Zero-interruption dual-pool 429 hot-swap, native MCP App workbench, pure-Go Colab GPU runner &amp; API value analytics for Antigravity CLI (<code>agy</code>) &amp; Desktop 2.0.</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-1F2328?style=flat-square" alt="Linux, macOS and Windows" />
-  <img src="https://img.shields.io/badge/Failover-Seamless%20Hot--Swap%20%7C%20Zero%20PTY-2E7D32?style=flat-square" alt="Seamless Hot-Swap Zero PTY" />
+  <img src="https://img.shields.io/badge/Antigravity-CLI%20%2B%20Desktop%202.0%20%7C%20MCP%20App-2E7D32?style=flat-square" alt="Antigravity CLI and Desktop 2.0 MCP App" />
+  <img src="https://img.shields.io/badge/Colab%20GPU-Pure--Go%20%7C%20Zero%20Python-D97706?style=flat-square" alt="Pure-Go Colab GPU Zero Python" />
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E4%B8%AD%E6%96%87-5B6678?style=flat-square" alt="English and Chinese" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Non--Commercial-3A6FE0?style=flat-square" alt="License Non-Commercial" /></a>
 </p>
@@ -21,14 +22,32 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-seamless.svg" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap vector animation with zero process restart" />
+  <img src="docs/assets/demo-seamless.svg" width="880" alt="agy-pro seamless 8ms mid-turn 429 hot-swap vector animation with parsed retryDelay and zero process restart" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.svg" width="880" alt="agy-pro interactive 3-tab TUI dashboard cycling Pool, Open Sessions (STEPS/CMP/CTX), and Token Usage (7d sparkline & workspace breakdown)" />
+  <img src="docs/assets/demo.svg" width="880" alt="agy-pro v0.1.6 interactive 4-in-1 TUI dashboard cycling Dual-Pool Quotas (balanced/drain + C cooling), Open Sessions (CLI + Desktop), Token Usage (Est. API Value + Cache Savings), and Colab GPU Pool" />
 </p>
 
-**agy-pro** is a pure-Go, single-binary, native multi-account wrapper for Google's Antigravity CLI (`agy`). It hands the real TTY directly to your locally installed `agy` binary — zero second-layer PTY wrapper, zero forced model overrides, zero OS trust-store or dotfiles mutations — and silently hot-swaps exhausted accounts mid-turn without interrupting running tasks.
+**agy-pro** is a pure-Go, single-binary, zero-CGO multi-account workbench for **Antigravity CLI (`agy`)** and **Antigravity Desktop App 2.0**. It hands the real TTY directly to your locally installed `agy` binary — zero second-layer PTY wrapper, zero forced model overrides, zero OS trust-store or dotfiles mutations — while delivering mid-turn Gemini/Claude dual-pool 429 hot-swap, a native Antigravity Desktop MCP App workbench, cross-surface session handoff, pure-Go Google Colab GPU scheduling, and local API value analytics.
+
+---
+
+## Antigravity Desktop 2.0 &amp; Native MCP App Workbench
+
+Mount the embedded 4-tab **agy-pro Workbench** directly inside Antigravity Desktop's left sidebar (`global`) and chat side panel (`aux_pane`) with zero Python dependencies — unifying Dual-Pool Quota &amp; Strategy control, Cross-Surface FTS5 Search &amp; One-Click Handoff, Google Colab GPU allocation &amp; burn-rate protection, and unified Desktop + CLI Token Usage &amp; Equivalent API Value:
+
+<p align="center">
+  <img src="docs/assets/workbench-desktop.png" width="880" alt="agy-pro v0.1.6 Antigravity Desktop 2.0 MCP App Workbench showing Dual-Pool Quotas & Strategy, Cross-Surface Sessions & Handoff, Google Colab GPU Pool, and Unified Token Usage & Est. API Value" />
+</p>
+
+```bash
+agy-pro app --install-shortcut                          # Launch Desktop with 429 hot-swap + native macOS .app / Win .lnk / Linux .desktop
+agy-pro plugin install                                  # Install native Antigravity Plugin + 4-tab MCP App + zero-idle-network colab-guard
+agy-pro handoff <ID> --to desktop                       # Safely clone an idle session between CLI and Desktop (locked sessions rejected)
+agy-pro colab run train.ipynb --gpu G4,A100,L4 --in-place  # Execute .ipynb / .py on Colab GPU with multi-GPU fallback & auto-stop
+agy-pro usage --month --export md -o usage-report.md    # Export monthly Desktop + CLI token usage, equivalent API USD value & cache savings
+```
 
 ---
 
@@ -85,7 +104,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-*(Tip: set `AGY_PRO_VERSION=v0.1.4` to pin a version, or `AGY_PRO_INSTALL_DIR` to customize the target directory. Re-running the same command upgrades cleanly in place while preserving all accounts and settings.)*
+*(Tip: set `AGY_PRO_VERSION=v0.1.6` to pin a version, or `AGY_PRO_INSTALL_DIR` to customize the target directory. Re-running the same command upgrades cleanly in place while preserving all accounts and settings.)*
 
 <details>
 <summary><strong>Package Managers (Homebrew / Scoop) &amp; Build from Source</strong></summary>
@@ -133,20 +152,20 @@ agy-pro              # Launch native agy with default seamless 429 hot-swap
 
 ---
 
-## Core Commands (17)
+## Core Commands (18)
 
 ```bash
 agy-pro                                        # Launch native agy (default seamless 429 hot-swap + --resume fallback)
 agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g. --dangerously-skip-permissions)
 
-agy-pro ui [--mask]                            # 4-tab TUI dashboard (Pool / Open Sessions / Token Usage / Colab; m masks emails)
-agy-pro status [-r] [--active] [--colab]       # <5ms dual-pool board (-r live refresh, --colab GPU summary, --reset, --mask, --json)
-agy-pro colab [status|new|run|exec|ssh|stop]   # Pure-Go Colab GPU monitor, auto-fallback (--gpu G4,A100,L4), SSH & stop guard
-agy-pro app [--restart|status|switch <acct>]   # Launch Antigravity Desktop App with seamless 429 hot-swap & live switching
-agy-pro plugin <install|status|uninstall>      # Install native Antigravity Desktop/CLI Plugin + embedded MCP App workbench
-agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # Token usage, API USD value, by-project/account & reports
+agy-pro ui [--mask]                            # 4-tab TUI dashboard (Pool / Open Sessions / Token Usage / Colab; b strategy, m mask)
+agy-pro status [-r] [--active] [--colab]       # <5ms dual-pool board (Gemini+Claude totals, per-pool cooldowns, --reset, --mask, --json)
+agy-pro colab [status|new|run|exec|ssh|watch|stop] # Pure-Go Colab GPU pool, .ipynb/.py runner, auto-fallback, SSH & --auto-stop-idle
+agy-pro app [--restart|--install-shortcut|status|switch <acct>] # Antigravity Desktop 2.0 429 hot-swap, native shortcut & live switching
+agy-pro plugin <install|status|uninstall>      # Install native Antigravity Desktop/CLI Plugin + 4-tab MCP App workbench
+agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # Desktop+CLI usage, API USD value, -w/--by-account & reports
 agy-pro resume [ID] [native agy flags...]      # Interactive session picker (CWD/All + Ctrl+F FTS5 full-text + Enter/Ctrl+N)
-agy-pro search <query> [--cwd] [--json]        # <5ms FTS5 full-text search across all conversation prompts & replies
+agy-pro search <query> [--all-surfaces|--cwd]  # <5ms FTS5 full-text search across Desktop & CLI conversation bodies
 agy-pro history [query] [--cwd] [--plain]      # Fuzzy search global prompt history (Enter copies, Ctrl+R resumes)
 agy-pro export [ID] [-o file.md] [--files]     # Export clean Markdown transcript or inspect files changed & artifacts (CLI + Desktop)
 agy-pro handoff <ID> --to <desktop|cli>        # Safely clone an idle session between CLI and Desktop (locked sessions rejected)
@@ -154,8 +173,8 @@ agy-pro next [native agy flags...]             # Switch to next ready account (l
 agy-pro use <keyword> [native agy flags...]    # Switch active account (launches agy immediately if flags given)
 agy-pro auth <login | import [path] | rm <id>> # Credential management (login, import current/file/dir, remove)
 agy-pro config [strategy | reserve | auto-compact | notify | awake | seamless | lang]
-agy-pro clean [--apply] [--json]               # Local agy disk audit & safe pruning of old logs (>7d) / orphan dirs
-agy-pro update [--check] [--version vX.Y.Z]    # Check & install latest GitHub Release (SHA-256 verified atomic replace)
+agy-pro clean [--all-surfaces] [--apply]       # Local Desktop + CLI disk audit & safe pruning of old logs (>7d) / orphan dirs
+agy-pro update [--check] [--version vX.Y.Z]    # Check & install latest GitHub Release (SHA-256 verified + auto plugin sync)
 agy-pro doctor [--mask]                        # Environment isolation, upstream DB schema, disk & pool health check
 ```
 

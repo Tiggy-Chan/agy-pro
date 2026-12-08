@@ -5,13 +5,14 @@
 <h1 align="center">agy-pro</h1>
 
 <p align="center">
-  <strong>官方 Antigravity CLI（<code>agy</code>）的零中断无感热切多账号池与实时监控增强工具。</strong>
+  <strong>面向官方 Antigravity CLI（<code>agy</code>）与桌面端 2.0 的零中断双池热切、原生 MCP 工作台、纯 Go Colab 显卡调度与等值 API 用量分析工具。</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-1F2328?style=flat-square" alt="Linux, macOS & Windows" />
-  <img src="https://img.shields.io/badge/Failover-Seamless%20Hot--Swap%20%7C%20Zero%20PTY-2E7D32?style=flat-square" alt="无感热切零PTY" />
+  <img src="https://img.shields.io/badge/Antigravity-CLI%20%2B%20Desktop%202.0%20%7C%20MCP%20App-2E7D32?style=flat-square" alt="Antigravity CLI 与桌面端 2.0 MCP 工作台" />
+  <img src="https://img.shields.io/badge/Colab%20GPU-%E7%BA%AF%20Go%20%7C%20%E9%9B%B6%20Python-D97706?style=flat-square" alt="纯 Go Colab 显卡零 Python" />
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E4%B8%AD%E6%96%87-5B6678?style=flat-square" alt="中英双语" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Non--Commercial-3A6FE0?style=flat-square" alt="非商业自用许可" /></a>
 </p>
@@ -21,14 +22,32 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-seamless-zh.svg" width="880" alt="agy-pro 中途 8ms 无感热切 429 矢量动图演示（零重启、不断任务）" />
+  <img src="docs/assets/demo-seamless-zh.svg" width="880" alt="agy-pro 中途 8ms 无感热切 429 矢量动图演示（精准解析 retryDelay、零重启、不断任务）" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo-zh.svg" width="880" alt="agy-pro 三合一交互面板动态演示（号池 / 当前打开 STEPS·CMP·CTX / 用量统计 7天趋势图与按项目汇总）" />
+  <img src="docs/assets/demo-zh.svg" width="880" alt="agy-pro v0.1.6 四合一交互面板动态演示（Gemini/Claude 双池策略与分池冷却 / 当前打开 CLI+桌面端 / 等值 API 价值与缓存省费 / Colab GPU 算力池）" />
 </p>
 
-**agy-pro** 是基于 Go 实现的单文件二进制、原生 Antigravity CLI（`agy`）多账号与会话增强工具。它直接把真实 TTY 交给本机官方 `agy`——不套二层 PTY、不强锁模型、不污染系统钥匙串与 dotfiles，并在账号触顶 429 时**不中断当前任务、毫秒级静默热切备号**。
+**agy-pro** 是基于 Go 实现的单文件二进制、零 CGO 多账号增强工作台，完整支持 **Antigravity CLI（`agy`）** 与 **Antigravity 桌面端 2.0**。它直接把真实 TTY 交给本机官方 `agy`——不套二层 PTY、不强锁模型、不污染系统钥匙串与 dotfiles，并在账号触顶 429 时**不中断当前任务、毫秒级静默热切 Gemini/Claude 双池备号**，同时提供原生桌面端 MCP App 图形工作台、CLI ↔ 桌面端安全会话交接、纯 Go Google Colab GPU 调度以及本地等值 API 价值估算。
+
+---
+
+## Antigravity 桌面端 2.0 与原生 MCP 工作台
+
+零 Python 依赖，一行命令将内嵌四视图 **agy-pro 工作台**直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`）——一屏打通双池额度与 `drain`/`balanced` 策略切换、跨端 FTS5 会话检索与一键 Handoff、Google Colab GPU 算力分配与防忘关机守卫，以及桌面端 + CLI 合并用量与等值 API 美元估算：
+
+<p align="center">
+  <img src="docs/assets/workbench-desktop.png" width="880" alt="agy-pro v0.1.6 Antigravity 桌面端 2.0 原生 MCP App 工作台四视图截图（双池额度与策略 / 跨端检索与一键 Handoff / Colab GPU 算力池 / 统一用量与等值 API 价值）" />
+</p>
+
+```bash
+agy-pro app --install-shortcut                             # 无感热切启动桌面端 + 原生 macOS .app / Win .lnk / Linux .desktop 快捷方式
+agy-pro plugin install                                     # 安装原生 Antigravity 插件 + 四视图 MCP 工作台 + 空闲零请求 colab-guard
+agy-pro handoff <会话ID> --to desktop                       # 安全离线单向交接 idle 会话（CLI ↔ 桌面端，活跃锁自动拒绝）
+agy-pro colab run train.ipynb --gpu G4,A100,L4 --in-place  # 云端 Colab GPU 跑 .ipynb / .py（多卡自动回退 + 跑完自动停机核验归零）
+agy-pro usage --month --export md -o usage-report.md       # 一键导出本月桌面端+CLI 合并用量、等值 API 价值与缓存省费报表
+```
 
 ---
 
@@ -84,7 +103,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-*（提示：支持通过 `AGY_PRO_VERSION=v0.1.4` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
+*（提示：支持通过 `AGY_PRO_VERSION=v0.1.6` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
 
 <details>
 <summary><strong>包管理器安装（Homebrew / Scoop）与从源码编译</strong></summary>
@@ -132,20 +151,20 @@ agy-pro              # 直接启动原生 agy，默认零中断静默热切（--
 
 ---
 
-## 核心命令（17 个）
+## 核心命令（18 个）
 
 ```bash
 agy-pro                                        # 秒开原生 agy（默认零中断静默热切，--resume 自动兜底）
 agy-pro -- <agy原生参数...>                     # POSIX 显式透传全部原生参数给 agy（如 --dangerously-skip-permissions）
 
-agy-pro ui [--mask]                            # 四视图交互面板（Tab/1-4 切视图，f 看改动文件，e 导 MD，x/X 停 Colab，m 打码）
-agy-pro status [-r] [--active] [--colab]       # <5ms 双池看板（-r 联网刷新、--colab 附带算力、--reset、--mask、--json）
-agy-pro colab [status|new|run|exec|ssh|stop]   # 纯 Go Colab 算力监控、多卡自动回退（--gpu G4,A100,L4）、SSH 与停机守卫
-agy-pro app [--restart|status|switch <账号>]   # 无感 429 热切启动 Antigravity 桌面端与运行中免重启切号
-agy-pro plugin <install|status|uninstall>      # 一键安装原生 Antigravity 桌面端/CLI 插件与内嵌 MCP App 工作台
-agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # 本地 Token 用量、等值 API 价值、按项目/账号与报表导出
+agy-pro ui [--mask]                            # 四视图交互面板（Tab/1-4 切视图，b 切策略，f 看改动文件，e 导 MD，x/X 停 Colab，m 打码）
+agy-pro status [-r] [--active] [--colab]       # <5ms 双池看板（Gemini+Claude 总余量与分池冷却、--colab 附带算力、--reset、--mask、--json）
+agy-pro colab [status|new|run|exec|ssh|watch|stop] # 纯 Go Colab 算力监控、.ipynb/.py 运行、多卡回退、SSH 与 --auto-stop-idle
+agy-pro app [--restart|--install-shortcut|status|switch <账号>] # 桌面端 2.0 无感 429 热切、原生快捷方式与运行中免重启切号
+agy-pro plugin <install|status|uninstall>      # 一键安装原生 Antigravity 桌面端/CLI 插件与四视图 MCP App 工作台
+agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # 桌面端+CLI 用量、等值 API 价值、-w/--by-account 与报表导出
 agy-pro resume [会话ID] [agy原生参数...]        # 交互式会话选择器（当前/全部目录 + Ctrl+F FTS5 全文 + Enter/Ctrl+N）
-agy-pro search <关键词> [--cwd] [--json]        # <5ms 全历史对话正文 FTS5 检索与高亮命中片段
+agy-pro search <关键词> [--all-surfaces|--cwd]  # <5ms 跨桌面端 + CLI 全历史对话正文 FTS5 检索与高亮命中片段
 agy-pro history [关键词] [--cwd] [--plain]      # 跨项目全局 Prompt 历史模糊搜索（Enter 复制，Ctrl+R 跳原会话）
 agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单（支持 CLI + 桌面端）
 agy-pro handoff <会话ID> --to <desktop|cli>     # 安全离线单向交接 idle 会话（CLI ↔ 桌面端，活跃锁自动拒绝）
@@ -153,8 +172,8 @@ agy-pro next [agy原生参数...]                  # 切到下个可用账号；
 agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；带参数时直接按该号启动 agy
 agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）
 agy-pro config [strategy | reserve | auto-compact | notify | awake | seamless | lang]
-agy-pro clean [--apply] [--json]               # 本地 agy 磁盘占用审计与安全清理（7天前旧日志与孤立目录）
-agy-pro update [--check] [--version vX.Y.Z]    # 检查并升级至最新 GitHub Release（严格 SHA-256 校验与原子替换）
+agy-pro clean [--all-surfaces] [--apply]       # 桌面端 + CLI 本地磁盘占用审计与安全清理（7天前旧日志与孤立目录）
+agy-pro update [--check] [--version vX.Y.Z]    # 检查并升级至最新 GitHub Release（SHA-256 校验 + 自动同步插件）
 agy-pro doctor [--mask]                        # 运行环境隔离、上游数据库契约、磁盘占用与号池健康体检
 ```
 
