@@ -67,38 +67,39 @@
 
 **前置条件**：本机已安装官方 `agy` CLI（使用预编译版无需安装 Go）。
 
-**Homebrew（macOS & Linux · 推荐）**：
+**一键脚本安装（推荐 · 自动识别系统/架构 + SHA-256 校验，重跑即可无损覆盖升级）**：
+
+```bash
+# macOS / Linux / Windows (Git Bash & WSL)
+curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
+```
+
+```cmd
+:: Windows (CMD)
+curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
+```
+
+*（提示：支持通过 `AGY_PRO_VERSION=v0.1.4` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
+
+<details>
+<summary><strong>包管理器安装（Homebrew / Scoop）与从源码编译</strong></summary>
+
+**Homebrew（macOS & Linux）**：
 
 ```bash
 brew install Tiggy-Chan/tap/agy-pro
 ```
 
-**Scoop（Windows PowerShell · 推荐）**：
+**Scoop（Windows PowerShell）**：
 
 ```powershell
 scoop bucket add tiggy-chan https://github.com/Tiggy-Chan/scoop-bucket
 scoop install agy-pro
-```
-
-<details>
-<summary><strong>直连 SHA-256 一行安装脚本（curl / PowerShell / CMD）与源码编译</strong></summary>
-
-**Linux / macOS**（自动下载最新 Release、校验 SHA-256 并安装至 `~/.local/bin/agy-pro`）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
-```
-
-**Windows（PowerShell）**（安装至官方同目录 `%LOCALAPPDATA%\agy\bin\agy-pro.exe`，PowerShell 与 CMD 均立即可用）：
-
-```powershell
-irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
-```
-
-**Windows（CMD）**：
-
-```cmd
-curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
 **从源码编译（需要 Go 1.26+）**：

@@ -1,17 +1,34 @@
 #!/usr/bin/env sh
-# One-line installer for agy-pro (Linux & macOS, amd64 & arm64)
+# One-line installer for agy-pro (Linux, macOS & Windows Git Bash/MSYS2, amd64 & arm64)
 # Usage: curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
 set -eu
 
 REPO="Tiggy-Chan/agy-pro"
-INSTALL_DIR="${AGY_PRO_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${AGY_PRO_VERSION:-}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+EXT=""
 case "$OS" in
-  linux|darwin) ;;
+  linux|darwin)
+    INSTALL_DIR="${AGY_PRO_INSTALL_DIR:-$HOME/.local/bin}"
+    ;;
+  mingw*|msys*|cygwin*)
+    OS="windows"
+    EXT=".exe"
+    if [ -n "${AGY_PRO_INSTALL_DIR:-}" ]; then
+      INSTALL_DIR="$AGY_PRO_INSTALL_DIR"
+    elif [ -n "${LOCALAPPDATA:-}" ]; then
+      if command -v cygpath >/dev/null 2>&1; then
+        INSTALL_DIR="$(cygpath -u "$LOCALAPPDATA")/agy/bin"
+      else
+        INSTALL_DIR="$LOCALAPPDATA/agy/bin"
+      fi
+    else
+      INSTALL_DIR="$HOME/.local/bin"
+    fi
+    ;;
   *)
-    echo "error: unsupported OS '$OS' (expected linux or darwin)" >&2
+    echo "error: unsupported OS '$OS' (expected linux, darwin, or Windows Git Bash/MSYS2)" >&2
     exit 1
     ;;
 esac
@@ -27,7 +44,7 @@ case "$ARCH" in
 esac
 
 if [ -z "$VERSION" ]; then
-  LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+  LATEST_URL="$(curl -fsSL --retry 3 --retry-delay 2 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
   VERSION="${LATEST_URL##*/}"
   if [ -z "$VERSION" ] || [ "$VERSION" = "releases" ] || [ "$VERSION" = "latest" ]; then
     echo "error: could not resolve latest release tag from github.com/${REPO}" >&2
@@ -35,15 +52,15 @@ if [ -z "$VERSION" ]; then
   fi
 fi
 
-ASSET="agy-pro-${OS}-${ARCH}"
+ASSET="agy-pro-${OS}-${ARCH}${EXT}"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Downloading agy-pro ${VERSION} (${OS}/${ARCH})..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
+curl -fsSL --retry 3 --retry-delay 2 "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl -fsSL --retry 3 --retry-delay 2 "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
 
 EXPECTED="$(grep "  ${ASSET}\$" "${TMP_DIR}/checksums.txt" | awk '{print $1}')"
 if [ -z "$EXPECTED" ]; then
@@ -68,8 +85,8 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/agy-pro"
-echo "Installed agy-pro ${VERSION} -> ${INSTALL_DIR}/agy-pro"
+install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/agy-pro${EXT}"
+echo "Installed agy-pro ${VERSION} -> ${INSTALL_DIR}/agy-pro${EXT}"
 
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;

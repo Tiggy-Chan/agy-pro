@@ -68,38 +68,39 @@
 
 **Prerequisites**: Official `agy` CLI installed locally (no Go toolchain required for prebuilt releases).
 
-**Homebrew (macOS & Linux — Recommended)**:
+**One-Line Install (Recommended — auto-detects OS/arch & verifies SHA-256)**:
+
+```bash
+# macOS / Linux / Windows (Git Bash & WSL)
+curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
+```
+
+```cmd
+:: Windows (CMD)
+curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
+```
+
+*(Tip: set `AGY_PRO_VERSION=v0.1.4` to pin a version, or `AGY_PRO_INSTALL_DIR` to customize the target directory. Re-running the same command upgrades cleanly in place while preserving all accounts and settings.)*
+
+<details>
+<summary><strong>Package Managers (Homebrew / Scoop) &amp; Build from Source</strong></summary>
+
+**Homebrew (macOS & Linux)**:
 
 ```bash
 brew install Tiggy-Chan/tap/agy-pro
 ```
 
-**Scoop (Windows PowerShell — Recommended)**:
+**Scoop (Windows PowerShell)**:
 
 ```powershell
 scoop bucket add tiggy-chan https://github.com/Tiggy-Chan/scoop-bucket
 scoop install agy-pro
-```
-
-<details>
-<summary><strong>Direct SHA-256 Verified Installers (curl / PowerShell / CMD) &amp; Build from Source</strong></summary>
-
-**Linux / macOS** (downloads latest release, verifies SHA-256, installs to `~/.local/bin/agy-pro`):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.sh | sh
-```
-
-**Windows (PowerShell)** (installs to `%LOCALAPPDATA%\agy\bin\agy-pro.exe`, ready in both PowerShell & CMD):
-
-```powershell
-irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
-```
-
-**Windows (CMD)**:
-
-```cmd
-curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
 **Build from Source (Go 1.26+)**:

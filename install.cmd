@@ -16,7 +16,7 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
 )
 
 if "%VERSION%"=="" (
-    for /f "delims=" %%U in ('curl -fsSL -o nul -w "%%{url_effective}" "https://github.com/%REPO%/releases/latest"') do set "FINAL_URL=%%U"
+    for /f "delims=" %%U in ('curl -fsSL --retry 3 --retry-delay 2 -o nul -w "%%{url_effective}" "https://github.com/%REPO%/releases/latest"') do set "FINAL_URL=%%U"
     for %%T in ("!FINAL_URL:/=" "!") do set "VERSION=%%~T"
 )
 if "%VERSION%"=="" (
@@ -30,8 +30,8 @@ set "TMP_DIR=%TEMP%\agy-pro-install-%RANDOM%%RANDOM%"
 mkdir "%TMP_DIR%" || exit /b 1
 
 echo Downloading agy-pro %VERSION% (windows/%ARCH%)...
-curl -fsSL "%BASE_URL%/%ASSET%" -o "%TMP_DIR%\%ASSET%" || goto :fail
-curl -fsSL "%BASE_URL%/checksums.txt" -o "%TMP_DIR%\checksums.txt" || goto :fail
+curl -fsSL --retry 3 --retry-delay 2 "%BASE_URL%/%ASSET%" -o "%TMP_DIR%\%ASSET%" || goto :fail
+curl -fsSL --retry 3 --retry-delay 2 "%BASE_URL%/checksums.txt" -o "%TMP_DIR%\checksums.txt" || goto :fail
 
 set "EXPECTED="
 for /f "tokens=1,2" %%A in ('findstr /r /c:"  %ASSET%$" "%TMP_DIR%\checksums.txt"') do set "EXPECTED=%%A"
