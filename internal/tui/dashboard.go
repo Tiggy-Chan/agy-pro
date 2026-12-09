@@ -983,22 +983,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case "+", "=":
-			nextVal := m.state.ReservePct + 5
-			if nextVal > 30 {
-				nextVal = 30
-			}
-			_ = m.vault.UpdateState(func(s *vault.State) { s.ReservePct = nextVal })
+			nextVal := vault.StepReservePct(m.state.ReservePct, +1)
+			_ = m.vault.UpdateState(func(s *vault.State) {
+				s.ReservePct = nextVal
+				s.ReserveConfigured = true
+			})
 			m.reload()
 			m.toast = i18n.T("ui.toast.reserve_set", nextVal)
 			m.toastStyle = ui.SGood
 			return m, nil
 
 		case "-", "_":
-			nextVal := m.state.ReservePct - 5
-			if nextVal < 0 {
-				nextVal = 0
-			}
-			_ = m.vault.UpdateState(func(s *vault.State) { s.ReservePct = nextVal })
+			nextVal := vault.StepReservePct(m.state.ReservePct, -1)
+			_ = m.vault.UpdateState(func(s *vault.State) {
+				s.ReservePct = nextVal
+				s.ReserveConfigured = true
+			})
 			m.reload()
 			m.toast = i18n.T("ui.toast.reserve_set", nextVal)
 			m.toastStyle = ui.SGood
@@ -1167,17 +1167,19 @@ func (m model) View() string {
 		rightHead := gReadyStyle.Render(fmt.Sprintf("G %d/%d", dp.GeminiReady, dp.TotalAccounts)) +
 			ui.SDim.Render(" · ") +
 			cReadyStyle.Render(fmt.Sprintf("C %d/%d", dp.ClaudeReady, dp.TotalAccounts))
-		metaParts := []string{ui.SAccent.Render(vault.EffectiveStrategy(m.state))}
-		if m.state.ReservePct > 0 {
-			metaParts = append(metaParts, ui.SDim.Render(fmt.Sprintf("reserve %.0f%%", m.state.ReservePct)))
+		metaParts := []string{
+			ui.SAccent.Render(vault.EffectiveStrategy(m.state)),
+			ui.SDim.Render("compact " + vault.DisplayAutoCompact(m.state)),
 		}
-		metaParts = append(metaParts, ui.SDim.Render("compact "+vault.DisplayAutoCompact(m.state)))
 		if len(m.order) > m.poolPageRows() {
 			pEnd := m.poolOffset + m.poolPageRows()
 			if pEnd > len(m.order) {
 				pEnd = len(m.order)
 			}
 			metaParts = append(metaParts, ui.SDim.Render(fmt.Sprintf("%d-%d/%d", m.poolOffset+1, pEnd, len(m.order))))
+		}
+		if m.state.ReservePct > 0 {
+			metaParts = append(metaParts, ui.SDim.Render(fmt.Sprintf("reserve %.0f%%", m.state.ReservePct)))
 		}
 		if m.maskEmails {
 			metaParts = append(metaParts, ui.SHeadDim.Render("mask"))

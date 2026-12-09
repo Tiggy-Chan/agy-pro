@@ -271,6 +271,21 @@ func TestUnknownSubcommandAndConfig(t *testing.T) {
 	if got := v.LoadState().ReservePct; got != 10 {
 		t.Fatalf("expected saved ReservePct=10, got %v", got)
 	}
+	// Default reserve on a fresh vault must be 2%, and explicit `config reserve 0` must persist 0 across reloads
+	freshDir := filepath.Join(t.TempDir(), "fresh-reserve")
+	fv := vault.New(freshDir)
+	if got := fv.LoadState().ReservePct; got != 2 {
+		t.Fatalf("expected default ReservePct=2, got %v", got)
+	}
+	if rc := runCLI([]string{"config", "reserve", "0"}, freshDir); rc != 0 {
+		t.Fatalf("expected exit 0 on config reserve 0, got %d", rc)
+	}
+	if got := fv.LoadState().ReservePct; got != 0 {
+		t.Fatalf("expected explicit ReservePct=0 to persist after reload, got %v", got)
+	}
+	if vault.StepReservePct(0, +1) != 2 || vault.StepReservePct(2, +1) != 5 || vault.StepReservePct(5, -1) != 2 || vault.StepReservePct(2, -1) != 0 {
+		t.Fatalf("unexpected StepReservePct ladder")
+	}
 	if got := vault.EffectiveAutoCompact(v.LoadState()); got != "90%" {
 		t.Fatalf("expected default AutoCompact=90%%, got %q", got)
 	}
@@ -424,6 +439,16 @@ func TestNextAndUsePassthrough(t *testing.T) {
 	tOpts2, tPass2 := parseRunFlags([]string{"--title=API重构", "-c"})
 	if tOpts2.title != "API重构" || strings.Join(tPass2, " ") != "-c" {
 		t.Fatalf("unexpected --title= parse: opts=%+v pass=%v", tOpts2, tPass2)
+	}
+
+	// 6b. `next --auto` skips picker without launching; `next --auto -c` skips picker and launches
+	optsAuto, passAuto, launchAuto := parseNextArgs([]string{"--auto"})
+	if launchAuto || !optsAuto.noPicker || len(passAuto) != 0 {
+		t.Fatalf("unexpected next --auto: opts=%+v pass=%v launch=%v", optsAuto, passAuto, launchAuto)
+	}
+	optsAutoLaunch, passAutoLaunch, launchAuto2 := parseNextArgs([]string{"--auto", "-c"})
+	if !launchAuto2 || !optsAutoLaunch.noPicker || strings.Join(passAutoLaunch, " ") != "-c" {
+		t.Fatalf("unexpected next --auto -c: opts=%+v pass=%v launch=%v", optsAutoLaunch, passAutoLaunch, launchAuto2)
 	}
 
 	// 7. End-to-end mock agy execution: verify `agy-pro next --dangerously-skip-permissions`

@@ -1,10 +1,13 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -71,14 +74,14 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "switch_account",
-			"title":       "Switch Active Account",
-			"description": "Switch the active vault account (substring or full email). When Antigravity Desktop is running under `agy-pro app`, also hot-swaps the live Desktop session in-place without restarting.",
+			"title":       "Switch & Lock Active Account",
+			"description": "Hot-swap and lock onto a specific vault account (email or unique substring) in-place without restarting, ignoring reserve/balanced bounce-back until unlocked or 429 failover. Pass unpin=true to release the manual lock and resume automatic routing.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"account": map[string]any{"type": "string", "description": "Target account email or unique substring."},
+					"account": map[string]any{"type": "string", "description": "Target account email or unique substring (required unless unpin=true)."},
+					"unpin":   map[string]any{"type": "boolean", "description": "Set true to unlock a manually pinned account and resume automatic routing."},
 				},
-				"required": []string{"account"},
 			},
 			"_meta": modelAndApp,
 		},
@@ -331,11 +334,14 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 	router.PruneExpiredCooldowns(st, now)
 	quotas := quota.Effective(st, now)
 	liveDesktop, _ := desktop.QueryLiveStatus(ctx, s.vault.StateDir)
+	liveCLI, _ := queryCLICtrlStatus(ctx)
 
 	type acctRow struct {
 		Email            string   `json:"email"`
 		Display          string   `json:"display"`
 		Active           bool     `json:"active"`
+		Locked           bool     `json:"locked,omitempty"`
+		LowQuota         bool     `json:"low_quota,omitempty"`
 		Available        bool     `json:"available"`
 		Status           string   `json:"status"`
 		GeminiAvailable  bool     `json:"gemini_available"`
@@ -356,8 +362,16 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 	}
 
 	activeEmail := st.Active
+	pinnedEmail := ""
+	isLocked := false
 	if liveDesktop != nil && liveDesktop.ActiveEmail != "" {
 		activeEmail = liveDesktop.ActiveEmail
+		pinnedEmail = liveDesktop.PinnedEmail
+		isLocked = liveDesktop.Locked
+	} else if liveCLI != nil && liveCLI.Email != "" {
+		activeEmail = liveCLI.Email
+		pinnedEmail = liveCLI.PinnedEmail
+		isLocked = liveCLI.Locked
 	}
 	dp := router.SummarizeDualPool(order, st, quotas, now)
 	strat := vault.EffectiveStrategy(st)
@@ -369,11 +383,14 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 		gRemSec, _ := router.PoolCooldownRemaining(e, router.PoolGemini, st, now)
 		cRemSec, _ := router.PoolCooldownRemaining(e, router.PoolClaude, st, now)
 		q := quotas[e]
+		lowQuota := gOK && st.ReservePct > 0 && !router.AboveReserveForPool(q, router.PoolGemini, st.ReservePct)
 		disp := ui.DisplayEmail(e, mask)
 		row := acctRow{
 			Email:            e,
 			Display:          disp,
 			Active:           e == activeEmail,
+			Locked:           isLocked && pinnedEmail == e,
+			LowQuota:         lowQuota,
 			Available:        gOK,
 			Status:           gWhy,
 			GeminiAvailable:  gOK,
@@ -425,25 +442,32 @@ func (s *Server) collectPoolSnapshot(ctx context.Context, refresh, mask bool) (s
 		deskMap = map[string]any{
 			"managed":        true,
 			"active_email":   cp.ActiveEmail,
+			"pinned_email":   ui.DisplayEmail(cp.PinnedEmail, mask),
+			"locked":         cp.Locked,
 			"failover_count": cp.FailoverCount,
 			"proxy_addr":     cp.ProxyAddr,
 			"last_reason":    cp.LastSwitchReason,
 		}
 		deskSummary = fmt.Sprintf("Desktop hot-swap: ACTIVE (%s, %d failovers)", cp.ActiveEmail, cp.FailoverCount)
+		if cp.Locked {
+			deskSummary += " [LOCKED]"
+		}
 	}
 
 	summary := fmt.Sprintf("agy-pro Pool (%s · G %d/%d · C %d/%d ready) | %s\n%s",
 		strat, dp.GeminiReady, len(order), dp.ClaudeReady, len(order), deskSummary, strings.Join(lines, "\n"))
 	return summary, map[string]any{
-		"version":     vault.Version,
-		"strategy":    strat,
-		"ready_count": dp.GeminiReady,
-		"total_count": len(order),
-		"dual_pool":   dp,
-		"active":      ui.DisplayEmail(activeEmail, mask),
-		"reserve_pct": st.ReservePct,
-		"desktop":     deskMap,
-		"accounts":    rows,
+		"version":      vault.Version,
+		"strategy":     strat,
+		"ready_count":  dp.GeminiReady,
+		"total_count":  len(order),
+		"dual_pool":    dp,
+		"active":       ui.DisplayEmail(activeEmail, mask),
+		"pinned_email": ui.DisplayEmail(pinnedEmail, mask),
+		"locked":       isLocked,
+		"reserve_pct":  st.ReservePct,
+		"desktop":      deskMap,
+		"accounts":     rows,
 	}
 }
 
@@ -836,12 +860,133 @@ func matchVaultAccount(order []string, needle string) (string, error) {
 	return "", fmt.Errorf("no matching account found for %q", needle)
 }
 
+type cliCtrlStatus struct {
+	Email       string `json:"email"`
+	PinnedEmail string `json:"pinned_email"`
+	Locked      bool   `json:"locked"`
+	Switches    int    `json:"switches"`
+}
+
+func loopbackCtrlClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+}
+
+func queryCLICtrlStatus(ctx context.Context) (*cliCtrlStatus, bool) {
+	ctrlURL := strings.TrimSpace(os.Getenv(vault.CtrlURLEnvKey))
+	ctrlTok := strings.TrimSpace(os.Getenv(vault.CtrlTokenEnvKey))
+	if ctrlURL == "" || ctrlTok == "" {
+		return nil, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimRight(ctrlURL, "/")+"/_agy_pro/status", nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+ctrlTok)
+	resp, err := loopbackCtrlClient(2 * time.Second).Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var out cliCtrlStatus
+	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&out) != nil || out.Email == "" {
+		return nil, false
+	}
+	return &out, true
+}
+
+func requestCLICtrlSwitch(ctx context.Context, target string, unpin bool) (string, bool, bool, error) {
+	ctrlURL := strings.TrimSpace(os.Getenv(vault.CtrlURLEnvKey))
+	ctrlTok := strings.TrimSpace(os.Getenv(vault.CtrlTokenEnvKey))
+	if ctrlURL == "" || ctrlTok == "" {
+		return "", false, false, nil
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"target": target,
+		"unpin":  unpin,
+		"reason": "mcp switch_account",
+	})
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(ctrlURL, "/")+"/_agy_pro/switch", bytes.NewReader(payload))
+	if err != nil {
+		return "", false, true, err
+	}
+	req.Header.Set("Authorization", "Bearer "+ctrlTok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := loopbackCtrlClient(20 * time.Second).Do(req)
+	if err != nil {
+		return "", false, true, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		NewEmail string `json:"new_email"`
+		Locked   bool   `json:"locked"`
+		Error    string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&out)
+	if resp.StatusCode != http.StatusOK {
+		msg := out.Error
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return "", false, true, errors.New(msg)
+	}
+	return out.NewEmail, out.Locked, true, nil
+}
+
 func (s *Server) toolSwitchAccount(ctx context.Context, rawArgs json.RawMessage) callToolResult {
 	var args struct {
 		Account string `json:"account"`
+		Unpin   bool   `json:"unpin"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Account) == "" {
-		return toolErr("account parameter is required")
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return toolErr("invalid arguments: " + err.Error())
+	}
+
+	if args.Unpin {
+		active := s.vault.LoadState().Active
+		unlockedDesktop := false
+		unlockedCLI := false
+		if live, err := desktop.RequestLiveUnpin(ctx, s.vault.StateDir); err == nil && live != nil {
+			unlockedDesktop = true
+			active = live.ActiveEmail
+		} else if err != nil && !errors.Is(err, desktop.ErrNoManagedSession) {
+			return toolErr("desktop unlock failed: " + err.Error())
+		}
+		if cur, _, hasCLI, err := requestCLICtrlSwitch(ctx, "", true); hasCLI {
+			if err != nil {
+				return toolErr("CLI unlock failed: " + err.Error())
+			}
+			unlockedCLI = true
+			if cur != "" {
+				active = cur
+			}
+		}
+		msg := "Unlocked manual account lock; automatic routing resumed."
+		if !unlockedDesktop && !unlockedCLI {
+			msg = "No live locked session active (automatic routing is already in effect)."
+		}
+		return toolOK(msg, map[string]any{
+			"active":           active,
+			"locked":           false,
+			"pinned_email":     "",
+			"desktop_unlocked": unlockedDesktop,
+			"cli_unlocked":     unlockedCLI,
+		})
+	}
+
+	if strings.TrimSpace(args.Account) == "" {
+		return toolErr("account parameter is required (or pass unpin=true)")
 	}
 	accounts := s.vault.ListAccounts()
 	st := s.vault.LoadState()
@@ -852,12 +997,28 @@ func (s *Server) toolSwitchAccount(ctx context.Context, rawArgs json.RawMessage)
 	}
 
 	desktopSwapped := false
+	cliSwapped := false
+	locked := false
+
 	live, err := desktop.RequestLiveSwitch(ctx, s.vault.StateDir, matched, "mcp switch_account")
 	if err == nil && live != nil {
 		desktopSwapped = true
+		locked = live.Locked
 	} else if err != nil && !errors.Is(err, desktop.ErrNoManagedSession) {
 		return toolErr("live Desktop hot-swap failed: " + err.Error())
-	} else {
+	}
+
+	if _, cliLocked, hasCLI, cliErr := requestCLICtrlSwitch(ctx, matched, false); hasCLI {
+		if cliErr != nil {
+			return toolErr("live CLI hot-swap failed: " + cliErr.Error())
+		}
+		cliSwapped = true
+		if cliLocked {
+			locked = true
+		}
+	}
+
+	if !desktopSwapped && !cliSwapped {
 		_ = s.vault.UpdateState(func(ws *vault.State) {
 			ws.Active = matched
 			ws.Order = order
@@ -871,11 +1032,15 @@ func (s *Server) toolSwitchAccount(ctx context.Context, rawArgs json.RawMessage)
 
 	msg := fmt.Sprintf("Switched active account to %s", matched)
 	if desktopSwapped {
-		msg += " (live Desktop hot-swap applied)"
+		msg += " (live Desktop hot-swap & locked)"
+	} else if cliSwapped {
+		msg += " (live CLI hot-swap & locked)"
 	}
 	return toolOK(msg, map[string]any{
 		"active":          matched,
+		"locked":          locked,
 		"desktop_swapped": desktopSwapped,
+		"cli_swapped":     cliSwapped,
 	})
 }
 

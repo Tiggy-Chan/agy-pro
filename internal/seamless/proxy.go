@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +65,7 @@ type Proxy struct {
 	upstreamByAcc  map[string]*http.Transport
 	provider       TokenProvider
 	interceptHosts map[string]bool
+	ctrlToken      string
 	onDispatch     func(email, pool, model string)
 
 	logMu   sync.Mutex
@@ -131,6 +135,14 @@ func Start(opts Options) (*Proxy, error) {
 		logF, _ = os.OpenFile(opts.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	}
 
+	var tokBuf [32]byte
+	if _, err := rand.Read(tokBuf[:]); err != nil {
+		_ = ln.Close()
+		_ = os.RemoveAll(caDir)
+		return nil, err
+	}
+	ctrlToken := hex.EncodeToString(tokBuf[:])
+
 	mitmLn := newChanListener(ln.Addr())
 	p := &Proxy{
 		ca:             ca,
@@ -144,6 +156,7 @@ func Start(opts Options) (*Proxy, error) {
 		upstreamByAcc:  make(map[string]*http.Transport),
 		provider:       opts.Provider,
 		interceptHosts: hosts,
+		ctrlToken:      ctrlToken,
 		onDispatch:     opts.OnDispatch,
 		logFile:        logF,
 		projectByAcc:   make(map[string]string),
@@ -178,6 +191,14 @@ func (p *Proxy) ProxyURL() string {
 	return "http://" + p.Addr()
 }
 
+func (p *Proxy) CtrlURL() string {
+	return "http://" + p.Addr()
+}
+
+func (p *Proxy) CtrlToken() string {
+	return p.ctrlToken
+}
+
 func (p *Proxy) CABundlePath() string {
 	return p.caBundlePath
 }
@@ -199,6 +220,8 @@ func (p *Proxy) ChildEnv(baseEnv []string) []string {
 		vault.SeamlessActiveCAEnv:    true,
 		vault.SeamlessOrigProxyEnv:   true,
 		vault.SeamlessOrigSSLCertEnv: true,
+		vault.CtrlURLEnvKey:          true,
+		vault.CtrlTokenEnvKey:        true,
 	}
 	var existingNoProxy, origHTTPSProxy, origSSLCert string
 	out := make([]string, 0, len(baseEnv)+12)
@@ -233,6 +256,8 @@ func (p *Proxy) ChildEnv(baseEnv []string) []string {
 		"NODE_EXTRA_CA_CERTS="+p.caBundlePath,
 		vault.SeamlessActiveProxyEnv+"="+proxyURL,
 		vault.SeamlessActiveCAEnv+"="+p.caBundlePath,
+		vault.CtrlURLEnvKey+"="+proxyURL,
+		vault.CtrlTokenEnvKey+"="+p.ctrlToken,
 	)
 	if origHTTPSProxy != "" {
 		out = append(out, vault.SeamlessOrigProxyEnv+"="+origHTTPSProxy)
@@ -348,8 +373,122 @@ func (p *Proxy) handleProxyRequest(w http.ResponseWriter, r *http.Request) {
 		p.handleConnect(w, r)
 		return
 	}
+	// Authenticated loopback control endpoints for in-session `/next` and MCP hot-swap/lock
+	if r.URL.Host == "" && strings.HasPrefix(r.URL.Path, "/_agy_pro/") {
+		p.handleControlAPI(w, r)
+		return
+	}
 	// Plain HTTP proxy fallback: forward directly without modification
 	p.forwardPlainHTTP(w, r)
+}
+
+func (p *Proxy) handleControlAPI(w http.ResponseWriter, r *http.Request) {
+	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if len(auth) != len(p.ctrlToken) || subtle.ConstantTimeCompare([]byte(auth), []byte(p.ctrlToken)) != 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	sw, canSwitch := p.provider.(SwitchableTokenProvider)
+
+	switch r.URL.Path {
+	case "/_agy_pro/status":
+		email, _, err := p.provider.Current()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		var pinned string
+		var locked bool
+		var switches int
+		if canSwitch {
+			pinned, locked = sw.PinnedEmail()
+			switches = sw.SwitchCount()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"email":        email,
+			"pinned_email": pinned,
+			"locked":       locked,
+			"mode":         "seamless",
+			"switches":     switches,
+		})
+	case "/_agy_pro/unpin":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = io.WriteString(w, `{"error":"method not allowed"}`)
+			return
+		}
+		if !canSwitch {
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = io.WriteString(w, `{"error":"token provider does not support unpin"}`)
+			return
+		}
+		cur := sw.Unpin()
+		p.logf("CTRL UNPIN active=%s", cur)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"email":        cur,
+			"pinned_email": "",
+			"locked":       false,
+			"mode":         "seamless",
+			"switches":     sw.SwitchCount(),
+		})
+	case "/_agy_pro/switch":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = io.WriteString(w, `{"error":"method not allowed"}`)
+			return
+		}
+		if !canSwitch {
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = io.WriteString(w, `{"error":"token provider does not support live switch"}`)
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+			Pool   string `json:"pool"`
+			Reason string `json:"reason"`
+			Unpin  bool   `json:"unpin"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		if req.Unpin {
+			cur := sw.Unpin()
+			p.logf("CTRL UNPIN active=%s", cur)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"old_email":    cur,
+				"new_email":    cur,
+				"pinned_email": "",
+				"locked":       false,
+				"mode":         "seamless",
+				"switches":     sw.SwitchCount(),
+			})
+			return
+		}
+		oldEmail, newEmail, locked, err := sw.SwitchNext(req.Target, router.Pool(strings.ToLower(strings.TrimSpace(req.Pool))), req.Reason)
+		if err != nil {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"old_email": oldEmail,
+				"error":     err.Error(),
+			})
+			return
+		}
+		pinned, _ := sw.PinnedEmail()
+		p.logf("CTRL SWITCH %s -> %s (target=%q pool=%q locked=%v)", oldEmail, newEmail, req.Target, req.Pool, locked)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"old_email":    oldEmail,
+			"new_email":    newEmail,
+			"pinned_email": pinned,
+			"locked":       locked,
+			"mode":         "seamless",
+			"switches":     sw.SwitchCount(),
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not found"}`)
+	}
 }
 
 func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {

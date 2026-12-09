@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tiggy-Chan/agy-pro/internal/desktop"
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/plugin"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
@@ -162,6 +163,12 @@ func cmdApp(v *vault.Vault, args []string) int {
 			chosen = st.Active
 		} else {
 			chosen = order[0]
+		}
+	}
+
+	if v.IsDefaultStateDir() && os.Getenv("AGY_PRO_NO_PLUGIN") != "1" {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			_ = plugin.EnsureSlashHook(exe)
 		}
 	}
 

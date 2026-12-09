@@ -70,7 +70,7 @@
   .bar > i { display: block; height: 100%; background: var(--good); }
   .bar > i.mid { background: var(--amber); }
   .bar > i.low { background: var(--danger); }
-  .btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; min-block-size: 26px; min-inline-size: 26px; font-size: 12px; cursor: pointer; white-space: nowrap; }
   .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn.primary:hover:not(:disabled) { opacity: .92; color: #fff; }
@@ -130,7 +130,7 @@
     <div class="card">
       <div class="table-wrapper" tabindex="0" role="region" aria-label="Dual-pool account status">
         <table>
-          <thead><tr><th>Account</th><th>Gemini 5h / 7d</th><th>Claude 5h / 7d</th><th>Pool Status</th><th class="num">Action</th></tr></thead>
+          <thead><tr><th scope="col">Account</th><th scope="col">Gemini 5h / 7d</th><th scope="col">Claude 5h / 7d</th><th scope="col">Pool Status</th><th scope="col" class="num">Action</th></tr></thead>
           <tbody id="poolBody"><tr><td colspan="5" class="muted">Loading account pool…</td></tr></tbody>
         </table>
       </div>
@@ -480,27 +480,39 @@
     const cReady = Number(dual.claude_ready ?? 0);
     const gCool = Number(dual.gemini_cooling || 0);
     const cCool = Number(dual.claude_cooling || 0);
+    const lockBanner = d.locked && d.pinned_email
+      ? ` · <span class="pill accent"><span aria-hidden="true">🔒</span> Locked</span> <button type="button" class="btn" style="padding:2px 8px;min-block-size:24px;font-size:11px;" data-unpin="1" aria-label="Unlock ${esc(d.pinned_email)}">Unlock</button>`
+      : "";
     document.getElementById("poolKpis").innerHTML = `
       <div class="kpi"><div class="lbl">Gemini Pool</div><div class="val" style="color:${gReady > 0 ? "var(--good)" : "var(--danger)"}">${gReady} / ${total} ready</div><div class="sub">5h Σ${Number(dual.gemini_5h_sum || 0).toFixed(0)}% · 7d Σ${Number(dual.gemini_7d_sum || 0).toFixed(0)}%${gCool > 0 ? ` · ❄${gCool}` : ""}</div></div>
       <div class="kpi"><div class="lbl">Claude / GPT Pool</div><div class="val" style="color:${cReady > 0 ? "var(--good)" : "var(--danger)"}">${cReady} / ${total} ready</div><div class="sub">5h Σ${Number(dual.claude_5h_sum || 0).toFixed(0)}% · 7d Σ${Number(dual.claude_7d_sum || 0).toFixed(0)}%${cCool > 0 ? ` · ❄${cCool}` : ""}</div></div>
-      <div class="kpi"><div class="lbl">Active Serving</div><div class="val" style="font-size:13px;">${esc(d.active || "-")}</div><div class="sub">${esc(strat)} · reserve ${Number(d.reserve_pct || 0).toFixed(0)}%</div></div>
+      <div class="kpi"><div class="lbl">Active Serving</div><div class="val" style="font-size:13px;">${esc(d.active || "-")}</div><div class="sub">${esc(strat)} · reserve ${Number(d.reserve_pct || 0).toFixed(0)}%${lockBanner}</div></div>
     `;
     const rows = (d.accounts || []).map(a => {
       const gOk = a.gemini_available != null ? !!a.gemini_available : !!a.available;
       const cOk = a.claude_available != null ? !!a.claude_available : true;
       const gPill = gOk
-        ? `<span class="pill good">G ready</span>`
+        ? (a.low_quota ? `<span class="pill warn">G low</span>` : `<span class="pill good">G ready</span>`)
         : `<span class="pill warn">G ${a.gemini_cooling_sec > 0 ? "❄" + fmtDur(a.gemini_cooling_sec) : esc(a.gemini_status || "full")}</span>`;
       const cPill = cOk
         ? `<span class="pill good">C ready</span>`
         : `<span class="pill warn">C ${a.claude_cooling_sec > 0 ? "❄" + fmtDur(a.claude_cooling_sec) : esc(a.claude_status || "full")}</span>`;
+      const lockBadge = a.locked ? ` <span class="pill accent"><span aria-hidden="true">🔒</span> Locked</span>` : "";
+      let actionBtn;
+      if (a.locked) {
+        actionBtn = `<button type="button" class="btn primary" data-unpin="1" aria-label="Unlock ${esc(a.display)}"><span aria-hidden="true">🔒</span> Unlock</button>`;
+      } else if (a.active) {
+        actionBtn = `<button type="button" class="btn" data-switch="${esc(a.email)}" aria-label="Lock ${esc(a.display)}"><span aria-hidden="true">🔒</span> Lock</button>`;
+      } else {
+        actionBtn = `<button type="button" class="btn" data-switch="${esc(a.email)}" aria-label="Lock &amp; Use ${esc(a.display)}">Lock &amp; Use</button>`;
+      }
       return `
         <tr>
-          <td>${a.active ? "<strong>● " : "○ "}${esc(a.display)}${a.active ? "</strong>" : ""}</td>
+          <td>${a.active ? "<strong>● " : "○ "}${esc(a.display)}${a.active ? "</strong>" : ""}${lockBadge}</td>
           <td><div class="pool-stack">${barCell("5h", a.h5_rem)}${barCell("7d", a.d7_rem)}</div></td>
           <td><div class="pool-stack">${barCell("5h", a.c5_rem)}${barCell("7d", a.c7_rem)}</div></td>
           <td><div class="status-pills">${gPill}${cPill}</div></td>
-          <td class="num"><button type="button" class="btn" data-switch="${esc(a.email)}" ${a.active ? "disabled" : ""}>${a.active ? "Active" : "Use"}</button></td>
+          <td class="num">${actionBtn}</td>
         </tr>
       `;
     }).join("");
@@ -845,12 +857,27 @@
   document.body.addEventListener("click", async ev => {
     const sw = ev.target.closest("[data-switch]");
     if (sw) {
+      sw.disabled = true;
       try {
-        toast("Switching account…");
-        await callTool("switch_account", { account: sw.dataset.switch });
-        toast("Switched to " + sw.dataset.switch);
+        toast("Switching & locking account…");
+        const res = await callTool("switch_account", { account: sw.dataset.switch });
+        toast((res && res.locked ? "🔒 Locked & active: " : "Switched to ") + sw.dataset.switch);
         await refreshTab(false);
       } catch (e) { toast(e.message); }
+      finally { sw.disabled = false; }
+      return;
+    }
+    const unp = ev.target.closest("[data-unpin]");
+    if (unp) {
+      unp.disabled = true;
+      try {
+        toast("Unlocking account…");
+        await callTool("switch_account", { unpin: true });
+        toast("Unlocked — automatic routing resumed");
+        await refreshTab(false);
+      } catch (e) { toast(e.message); }
+      finally { unp.disabled = false; }
+      return;
     }
     const ho = ev.target.closest("[data-handoff]");
     if (ho) {
@@ -1084,7 +1111,7 @@
 
   // MCP Apps host handshake
   rpc("ui/initialize", {
-    appInfo: { name: "agy-pro", version: "0.1.7" },
+    appInfo: { name: "agy-pro", version: "0.1.8" },
     appCapabilities: {},
     protocolVersion: "2026-01-26"
   }).then(res => {

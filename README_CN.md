@@ -58,7 +58,7 @@ agy-pro usage --month --export md -o usage-report.md       # 一键导出本月�
 - **极速单文件二进制（零 CGO）**：支持 **Homebrew**、**Scoop**、SHA-256 一行安装脚本与内置 **`agy-pro update`** 原子自更新，覆盖 Linux / macOS / Windows（`amd64`/`arm64`，兼容 PowerShell / CMD / Windows Terminal），无需安装 Go 环境；本地命令 `< 5ms` 瞬出，常驻内存仅 ~4 MB。
 - **独立凭据号池**：独立凭据仓位于 `~/.local/state/agy-pro/`（Windows 为 `%LOCALAPPDATA%\agy-pro\`），通过官方 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 实现文件凭据隔离（零 `SSH_CONNECTION` 伪造，不碰系统钥匙串），自动发现本机官方 `agy`（含 Windows `%LOCALAPPDATA%\agy\bin\agy.exe`），支持零参数 `agy-pro auth import` 一键纳管本机当前已登录账号。
 - **全平台默认零中断静默热切 + `--resume` 双保险兜底**：
-  - 支持 **`drain`（单号耗尽优先）** 与 **`balanced`（余量最多优先）** 双策略自由切换（`agy-pro config strategy <drain|balanced>` / TUI 按 `b`），支持低余量提前切号水位线（`agy-pro config reserve 10` 或 `--reserve 10`），并**零额外请求解析 429 响应自带的真实 `quotaResetTimeStamp` / `retryDelay` / gRPC `Grpc-Status-Details-Bin` / `Retry-After` 冷却时间**。
+  - 支持 **`drain`（单号耗尽优先）** 与 **`balanced`（余量最多优先）** 双策略自由切换（`agy-pro config strategy <drain|balanced>` / TUI 按 `b`），支持低余量提前切号水位线（**默认 `2%`**，支持 `agy-pro config reserve <0-50>` 或 `--reserve` 覆写），支持 **对话内 0-Token `/next` 原生热切指令**（CLI + Desktop 2.0 通用，基于 `PreInvocation` Hook，遵循当前水位线与双池路由），支持 **终端 `agy-pro next` 交互式选号器**（预选推荐号，也可手动任选并锁定任意 `LOW` 残血号），并**零额外请求解析 429 响应自带的真实 `quotaResetTimeStamp` / `retryDelay` / gRPC `Grpc-Status-Details-Bin` / `Retry-After` 冷却时间**。
   - **任务中途无感热切（Linux / macOS / Windows 均默认开启）**：为子进程启动本地环回 HTTP/2 代理与仅存在于内存的临时 ECDSA CA（自动只读拼接系统根证书 / Windows `ROOT` 证书库生成临时 `SSL_CERT_FILE`，退出即删，**绝不碰系统钥匙串/信任库**）。仅定向拦截 Google AI 推理域名，其他所有域名全走透明 TCP 放行；后台提前预热备号 token，遇到 `HTTP 429` / `RESOURCE_EXHAUSTED` 时毫秒级原地替换凭据重放——**进程零重启、画面零闪烁、不断后台任务与子代理**。
   - **零代理 `--resume` 自动兜底**：传入 `--no-seamless` 或 `agy-pro config seamless off`（或遇极端半途断流边界）自动回退为纯零代理直连 + `--resume` 自动续跑（默认发 `continue`），独立后台进程异步核验精准 5h/7d 重置时间（临时 429 自动解冻）。
   - 通过脱离 TTY 的官方 `agy --print /usage` 并发探测全部账号的 Gemini + Claude/GPT 双池 5h/7d 实时额度与精准重置时间（100% 与官方一致，并顺带静默续签过期 OAuth token）。
@@ -76,7 +76,7 @@ agy-pro usage --month --export md -o usage-report.md       # 一键导出本月�
   - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
 - **Antigravity 桌面端 2.0 双核接入（`agy-pro app` + `agy-pro plugin install`）**：
   - **桌面端无感 429 热切启动器（`agy-pro app`）**：复刻零信任库改动临时 CA 环回代理启动 Antigravity 桌面端（仅拦截 Google AI 推理域名，Electron/内置浏览器原样 TCP 透传），内置 Electron 单实例防冲突检测（`--restart`）、切号桌面通知、运行中免重启切号（`agy-pro app switch <账号>`）与 `--install-shortcut` 独立快捷方式。
-  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成双池额度与路由策略控制、跨端会话全文检索与一键 Handoff、Colab GPU 工作台、桌面端+CLI 合并 Token 用量与等值 API 价值分析、**Gemini 网页端多账号池与 10 个原生网页子代理 MCP 工具**（内置自动分流 `rules/AGENTS.md` 与 `agy-pro-web-agent` Skill），以及后台 `colab-guard` 防忘关机 Sidecar（空闲零网络请求，可 `--no-sidecar` 关闭）。
+  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成双池额度与路由策略控制（支持**手动点击锁定/解锁任意账号直切**）、**对话内 0-Token `/next` 热切 Hook 与裸命令补全**、跨端会话全文检索与一键 Handoff、Colab GPU 工作台、桌面端+CLI 合并 Token 用量与等值 API 价值分析、**Gemini 网页端多账号池与 10 个原生网页子代理 MCP 工具**（内置自动分流 `rules/AGENTS.md` 与 `agy-pro-web-agent` Skill），以及后台 `colab-guard` 防忘关机 Sidecar（空闲零网络请求，可 `--no-sidecar` 关闭）。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
 - **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
   - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。
@@ -106,7 +106,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-*（提示：支持通过 `AGY_PRO_VERSION=v0.1.7` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
+*（提示：支持通过 `AGY_PRO_VERSION=v0.1.8` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
 
 <details>
 <summary><strong>包管理器安装（Homebrew / Scoop）与从源码编译</strong></summary>
@@ -172,7 +172,7 @@ agy-pro search <关键词> [--all-surfaces|--cwd]  # <5ms 跨桌面端 + CLI 全
 agy-pro history [关键词] [--cwd] [--plain]      # 跨项目全局 Prompt 历史模糊搜索（Enter 复制，Ctrl+R 跳原会话）
 agy-pro export [会话ID] [-o file.md] [--files]  # 导出纯净 Markdown 复盘稿或查看本次改动文件与产物清单（支持 CLI + 桌面端）
 agy-pro handoff <会话ID> --to <desktop|cli>     # 安全离线单向交接 idle 会话（CLI ↔ 桌面端，活跃锁自动拒绝）
-agy-pro next [agy原生参数...]                  # 切到下个可用账号；带参数时直接按新号启动 agy
+agy-pro next [--auto] [agy原生参数...]         # 交互式选号切换（或 --auto 自动顺切）；带参数时直接以所选账号锁定启动 agy
 agy-pro use <关键词> [agy原生参数...]           # 指定当前主号；带参数时直接按该号启动 agy
 agy-pro auth <login | import [路径] | rm <号>>  # 账号凭据管理（登录、自动/指定路径导入、移除）
 agy-pro config [strategy | reserve | auto-compact | notify | awake | seamless | lang]

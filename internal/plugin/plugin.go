@@ -1,11 +1,13 @@
 package plugin
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
@@ -15,16 +17,52 @@ import (
 //go:embed assets/logo.svg
 var logoSVG []byte
 
-const PluginName = "agy-pro"
+const (
+	PluginName         = "agy-pro"
+	ManagedSkillMarker = "<!-- managed-by: agy-pro -->"
+)
 
 // DefaultPluginDir returns Antigravity's global plugin discovery path (~/.gemini/config/plugins/agy-pro).
 func DefaultPluginDir() string {
 	return filepath.Join(vault.HomeDir(), ".gemini", "config", "plugins", PluginName)
 }
 
+// DefaultSkillsDir returns Antigravity's global bare skill directory (~/.gemini/config/skills)
+// used to register un-namespaced `/next` slash command autocomplete across CLI and Desktop.
+func DefaultSkillsDir() string {
+	return filepath.Join(vault.HomeDir(), ".gemini", "config", "skills")
+}
+
+func quoteHookCommand(binPath string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + binPath + `" _hook`
+	}
+	return "'" + strings.ReplaceAll(binPath, "'", `'\''`) + "' _hook"
+}
+
+func buildHooksJSON(binPath string) ([]byte, error) {
+	hooksConfig := map[string]any{
+		"agy-pro-slash": map[string]any{
+			"PreInvocation": []map[string]any{
+				{
+					"type":    "command",
+					"command": quoteHookCommand(binPath),
+					"timeout": 35,
+				},
+			},
+		},
+	}
+	b, err := json.MarshalIndent(hooksConfig, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
 // InstallOptions controls plugin installation into Antigravity Desktop App & CLI.
 type InstallOptions struct {
 	Dir         string
+	SkillsDir   string
 	BinaryPath  string
 	WithSidecar bool
 	WebPolicy   string // balanced (default) | aggressive | quota-guard | manual
@@ -32,22 +70,26 @@ type InstallOptions struct {
 
 // InstallResult summarizes written plugin files.
 type InstallResult struct {
-	Dir       string
-	Version   string
-	Binary    string
-	Files     []string
-	HasGuard  bool
-	WebPolicy string
+	Dir          string
+	Version      string
+	Binary       string
+	Files        []string
+	HasGuard     bool
+	HasHook      bool
+	HasNextSkill bool
+	WebPolicy    string
 }
 
 // Status reports the installed plugin state on this machine.
 type Status struct {
-	Installed   bool   `json:"installed"`
-	Dir         string `json:"dir"`
-	Version     string `json:"version,omitempty"`
-	BinaryPath  string `json:"binary_path,omitempty"`
-	HasSidecar  bool   `json:"has_sidecar"`
-	WebPolicy   string `json:"web_policy,omitempty"`
+	Installed    bool   `json:"installed"`
+	Dir          string `json:"dir"`
+	Version      string `json:"version,omitempty"`
+	BinaryPath   string `json:"binary_path,omitempty"`
+	HasSidecar   bool   `json:"has_sidecar"`
+	HasHook      bool   `json:"has_hook"`
+	HasNextSkill bool   `json:"has_next_skill"`
+	WebPolicy    string `json:"web_policy,omitempty"`
 }
 
 // Install writes a schema-compliant Antigravity Plugin + MCP App + Rules + Skill (+ optional Sidecar)
@@ -78,7 +120,6 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		"logo":        "assets/logo.svg",
 		"suggestedPrompts": []string{
 			"Open the agy-pro dashboard to inspect my account pool, Colab GPUs, token usage, and Gemini Web Pro quota",
-			"Check my live Gemini Web Pro 5-hour and weekly quota via agy-pro",
 			"Delegate a codebase reconnaissance or edit task to Gemini Web Pro so it runs on my web subscription quota",
 			"Run my Python script on a Colab GPU (G4,A100,L4 fallback) and auto-stop when finished",
 		},
@@ -117,9 +158,15 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		webPolicy = webagent.DefaultWebPolicy
 	}
 
+	hooksBytes, err := buildHooksJSON(binPath)
+	if err != nil {
+		return nil, err
+	}
+
 	files := map[string][]byte{
 		"plugin.json":                       append(manifestBytes, '\n'),
 		"mcp_config.json":                   append(mcpBytes, '\n'),
+		"hooks.json":                        hooksBytes,
 		"assets/logo.svg":                   logoSVG,
 		"README.md":                         []byte(pluginReadmeMD),
 		"rules/AGENTS.md":                   []byte(renderPluginRuleMD(webPolicy)),
@@ -146,6 +193,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	// so an interrupted install never advertises a half-written new version.
 	orderedPaths := []string{
 		"mcp_config.json",
+		"hooks.json",
 		"assets/logo.svg",
 		"README.md",
 		"rules/AGENTS.md",
@@ -172,13 +220,27 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	if !opts.WithSidecar {
 		_ = os.RemoveAll(filepath.Join(dir, "sidecars", "colab-guard"))
 	}
+
+	skillsDir := strings.TrimSpace(opts.SkillsDir)
+	if skillsDir == "" && filepath.Clean(dir) == filepath.Clean(DefaultPluginDir()) {
+		skillsDir = DefaultSkillsDir()
+	}
+	hasNextSkill := false
+	if skillsDir != "" {
+		if installed, sErr := installManagedNextSkill(skillsDir); sErr == nil && installed {
+			hasNextSkill = true
+		}
+	}
+
 	return &InstallResult{
-		Dir:       dir,
-		Version:   vault.Version,
-		Binary:    binPath,
-		Files:     written,
-		HasGuard:  opts.WithSidecar,
-		WebPolicy: webPolicy,
+		Dir:          dir,
+		Version:      vault.Version,
+		Binary:       binPath,
+		Files:        written,
+		HasGuard:     opts.WithSidecar,
+		HasHook:      true,
+		HasNextSkill: hasNextSkill,
+		WebPolicy:    webPolicy,
 	}, nil
 }
 
@@ -205,8 +267,100 @@ func SyncWebPolicyRule(dir, webPolicy string) (bool, error) {
 	return true, nil
 }
 
-// Uninstall removes an installed agy-pro plugin directory after verifying plugin.json ownership.
+// EnsureSlashHook idempotently ensures `hooks.json` inside ~/.gemini/config/plugins/agy-pro
+// and the bare `/next` skill in ~/.gemini/config/skills/next/SKILL.md without ever clobbering
+// an existing plugin manifest, MCP config, bundled skills, or user-authored `next` skill.
+func EnsureSlashHook(binPath string) error {
+	return EnsureSlashHookInDirs(DefaultPluginDir(), DefaultSkillsDir(), binPath)
+}
+
+func EnsureSlashHookInDirs(pluginDir, skillsDir, binPath string) error {
+	bin := strings.TrimSpace(binPath)
+	if bin == "" {
+		exe, err := os.Executable()
+		if err == nil && exe != "" {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+				exe = resolved
+			}
+			bin = exe
+		}
+	}
+	if bin == "" {
+		bin = "agy-pro"
+	}
+
+	// Only write a minimal plugin.json when the full plugin is not yet installed.
+	mfPath := filepath.Join(pluginDir, "plugin.json")
+	if _, err := os.Stat(mfPath); os.IsNotExist(err) {
+		minimal := map[string]any{
+			"$schema":     "https://antigravity.google/schemas/v1/plugin.json",
+			"name":        PluginName,
+			"displayName": "agy-pro",
+			"version":     vault.Version,
+			"description": "Zero-token in-session /next account hot-swap for agy-pro.",
+			"repository":  vault.RepoURL,
+		}
+		if mb, mErr := json.MarshalIndent(minimal, "", "  "); mErr == nil {
+			if err := writeIfChanged(mfPath, append(mb, '\n')); err != nil {
+				return err
+			}
+		}
+	}
+
+	hooksBytes, err := buildHooksJSON(bin)
+	if err != nil {
+		return err
+	}
+	if err := writeIfChanged(filepath.Join(pluginDir, "hooks.json"), hooksBytes); err != nil {
+		return err
+	}
+	if strings.TrimSpace(skillsDir) != "" {
+		if _, err := installManagedNextSkill(skillsDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installManagedNextSkill(skillsDir string) (bool, error) {
+	dst := filepath.Join(skillsDir, "next", "SKILL.md")
+	content := []byte(nextSkillMD)
+	if existing, err := os.ReadFile(dst); err == nil {
+		// Never overwrite a user-authored custom `/next` skill that lacks our managed marker.
+		if !bytes.Contains(existing, []byte(ManagedSkillMarker)) {
+			return false, nil
+		}
+		if bytes.Equal(existing, content) {
+			return true, nil
+		}
+	}
+	if err := writeIfChanged(dst, content); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func writeIfChanged(path string, content []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, content) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return vault.AtomicWriteFile(path, content, 0o644)
+}
+
+// Uninstall removes an installed agy-pro plugin directory after verifying plugin.json ownership,
+// and cleans up the managed global `/next` skill if present.
 func Uninstall(dir string) error {
+	skillsDir := ""
+	if strings.TrimSpace(dir) == "" || filepath.Clean(dir) == filepath.Clean(DefaultPluginDir()) {
+		skillsDir = DefaultSkillsDir()
+	}
+	return UninstallInDirs(dir, skillsDir)
+}
+
+func UninstallInDirs(dir, skillsDir string) error {
 	if strings.TrimSpace(dir) == "" {
 		dir = DefaultPluginDir()
 	}
@@ -229,11 +383,28 @@ func Uninstall(dir string) error {
 	if err := json.Unmarshal(raw, &mf); err != nil || mf.Name != PluginName {
 		return fmt.Errorf("refusing to remove %q: plugin.json does not belong to %q (found %q)", cleanDir, PluginName, mf.Name)
 	}
-	return os.RemoveAll(cleanDir)
+	if err := os.RemoveAll(cleanDir); err != nil {
+		return err
+	}
+	if strings.TrimSpace(skillsDir) != "" {
+		nextFile := filepath.Join(skillsDir, "next", "SKILL.md")
+		if existing, rErr := os.ReadFile(nextFile); rErr == nil && bytes.Contains(existing, []byte(ManagedSkillMarker)) {
+			_ = os.RemoveAll(filepath.Join(skillsDir, "next"))
+		}
+	}
+	return nil
 }
 
 // InspectStatus reads metadata from an installed agy-pro plugin directory.
 func InspectStatus(dir string) Status {
+	skillsDir := ""
+	if strings.TrimSpace(dir) == "" || filepath.Clean(dir) == filepath.Clean(DefaultPluginDir()) {
+		skillsDir = DefaultSkillsDir()
+	}
+	return InspectStatusInDirs(dir, skillsDir)
+}
+
+func InspectStatusInDirs(dir, skillsDir string) Status {
 	if strings.TrimSpace(dir) == "" {
 		dir = DefaultPluginDir()
 	}
@@ -266,6 +437,14 @@ func InspectStatus(dir string) Status {
 	}
 	if ruleRaw, err := os.ReadFile(filepath.Join(dir, "rules", "AGENTS.md")); err == nil {
 		st.WebPolicy = detectPolicyFromRule(string(ruleRaw))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hooks.json")); err == nil {
+		st.HasHook = true
+	}
+	if skillsDir != "" {
+		if _, err := os.Stat(filepath.Join(skillsDir, "next", "SKILL.md")); err == nil {
+			st.HasNextSkill = true
+		}
 	}
 	return st
 }
@@ -314,6 +493,24 @@ Pure-Go, zero-Python Antigravity Plugin + MCP App powered by your local ` + "`ag
 - **Google Colab GPU Workbench**: Zero-relogin multi-account CU balances, 90-day FIFO expiry, multi-GPU auto-fallback (` + "`G4,A100,L4`" + `), Jupyter WebSocket code execution, file sync, and one-click stop guard.
 - **Unified Token Usage**: Aggregates both Antigravity Desktop (` + "`~/.gemini/antigravity`" + `) and Antigravity CLI (` + "`~/.gemini/antigravity-cli`" + `) token bills across Today / 7d / All.
 - **Gemini Web Pro Subagent & Live Web Quota**: Delegates local workspace reconnaissance or edits to your Gemini Web Pro subscription via Streamable HTTP MCP (Developer Mode) or Local Tool-Bridge (` + "`gemini.google.com/app`" + `), with real-time 5h/Weekly web quota monitoring and one-click atomic rollback.
+`
+
+const nextSkillMD = `---
+name: next
+description: >-
+  Hot-swap to the next eligible Google account (respecting reserve threshold) or
+  /next <keyword> live inside the current session with zero tokens.
+disable-model-invocation: true
+---
+` + ManagedSkillMarker + `
+
+# /next
+
+Switches the active Google account live inside the current Antigravity session with zero token consumption via agy-pro's PreInvocation hook.
+
+- ` + "`/next`" + `: hot-swap to the next available account respecting the active routing strategy and reserve threshold (default 2%).
+- ` + "`/next <keyword>`" + `: hot-swap and lock onto a specific matching account.
+- If hooks are disabled in your environment, call the ` + "`switch_account`" + ` MCP tool or run ` + "`agy-pro next`" + ` in your terminal.
 `
 
 const pluginSkillMD = `---

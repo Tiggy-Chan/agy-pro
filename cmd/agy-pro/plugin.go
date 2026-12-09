@@ -75,6 +75,13 @@ func cmdPluginInstall(args []string) int {
 
 	fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("plugin.installed", ui.SBold.Render(res.Dir), res.Version))
 	fmt.Printf("  %s %s\n", ui.SHeadDim.Render("MCP:"), ui.SDim.Render(res.Binary+" mcp"))
+	if res.HasHook {
+		slashNote := "hooks.json (PreInvocation → /next 0-token hot-swap)"
+		if res.HasNextSkill {
+			slashNote += " + ~/.gemini/config/skills/next"
+		}
+		fmt.Printf("  %s %s\n", ui.SHeadDim.Render("Slash:"), ui.SDim.Render(slashNote))
+	}
 	if res.HasGuard {
 		fmt.Printf("  %s %s\n", ui.SHeadDim.Render("Sidecar:"), ui.SDim.Render("colab-guard (sidecars/colab-guard/sidecar.json)"))
 	}
@@ -127,6 +134,9 @@ func cmdPluginStatus(args []string) int {
 	fmt.Printf("%s %s\n", ui.SGoodB.Render("●"), i18n.T("plugin.status_installed", st.Version, st.Dir))
 	if st.BinaryPath != "" {
 		fmt.Printf("  %s %s\n", ui.SHeadDim.Render("MCP:"), ui.SDim.Render(st.BinaryPath+" mcp"))
+	}
+	if st.HasHook {
+		fmt.Printf("  %s %s\n", ui.SHeadDim.Render("Slash:"), ui.SDim.Render("/next PreInvocation hook active"))
 	}
 	return 0
 }

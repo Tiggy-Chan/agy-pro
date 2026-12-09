@@ -18,11 +18,13 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/plugin"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/runner"
 	"github.com/Tiggy-Chan/agy-pro/internal/seamless"
 	"github.com/Tiggy-Chan/agy-pro/internal/sessions"
+	"github.com/Tiggy-Chan/agy-pro/internal/slash"
 	"github.com/Tiggy-Chan/agy-pro/internal/tui"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
@@ -1349,6 +1351,7 @@ func cmdConfig(v *vault.Vault, args []string) int {
 		}
 		_ = v.UpdateState(func(s *vault.State) {
 			s.ReservePct = val
+			s.ReserveConfigured = true
 		})
 		if val == 0 {
 			fmt.Printf("%s %s %s\n", ui.SGoodB.Render("✓"), i18n.T("config.ok.reserve_off"), ui.SDim.Render("(reserve = 0%)"))
@@ -1699,6 +1702,13 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 	} else {
 		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.seamless"), ui.SDim.Render(i18n.T("doctor.seamless_on"))))
 	}
+	if os.Getenv("AGY_PRO_NO_PLUGIN") == "1" {
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SAmber.Render("!"), i18n.T("doctor.slash"), ui.SDim.Render(i18n.T("doctor.slash_disabled"))))
+	} else if ps := plugin.InspectStatus(""); ps.HasHook {
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.slash"), ui.SDim.Render(i18n.T("doctor.slash_ok"))))
+	} else {
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SAmber.Render("!"), i18n.T("doctor.slash"), ui.SDim.Render(i18n.T("doctor.slash_pending"))))
+	}
 	envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.lang"), ui.SDim.Render(i18n.DisplayPref(st.Language))))
 
 	schemaSt := sessions.CheckSchema("")
@@ -1802,6 +1812,8 @@ type runOptions struct {
 	seamless            bool
 	refreshBefore       bool
 	forceNext           bool
+	pinInitial          bool
+	noPicker            bool
 	resumeLast          bool
 	hasReserve          bool
 	reservePct          float64
@@ -1940,6 +1952,8 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 		_ = v.UpdateState(func(s *vault.State) {
 			s.Active = currentEmail
 			s.Order = order
+			delete(s.Cooldowns, currentEmail)
+			delete(s.PoolCooldowns, currentEmail)
 		})
 	} else {
 		oldActive := st.Active
@@ -2018,6 +2032,12 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 	}
 	v.PruneLogs(20)
 
+	if !printMode && v.IsDefaultStateDir() && os.Getenv("AGY_PRO_NO_PLUGIN") != "1" {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			_ = plugin.EnsureSlashHook(exe)
+		}
+	}
+
 	var seamlessProxy *seamless.Proxy
 	var seamlessProvider *seamless.VaultTokenProvider
 	var liveState struct {
@@ -2040,12 +2060,17 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 				if fn != nil {
 					fn(newEmail, cid)
 				}
-				spawnDetachedSelf(v.StateDir, "_verify", oldEmail)
-				if !printMode && !st.NotifyDisabled {
-					runner.NewNotifier(true, runner.DefaultNotifyMinDuration).NotifyFailover(oldEmail, newEmail, "seamless")
+				if reason != "manual-slash-next" {
+					spawnDetachedSelf(v.StateDir, "_verify", oldEmail)
+					if !printMode && !st.NotifyDisabled {
+						runner.NewNotifier(true, runner.DefaultNotifyMinDuration).NotifyFailover(oldEmail, newEmail, "seamless")
+					}
 				}
 			},
 		)
+		if opts.pinInitial || opts.explicitAccount != "" {
+			seamlessProvider.PinCurrent(currentEmail, true)
+		}
 		sp, err := seamless.Start(seamless.Options{
 			Provider: seamlessProvider,
 			LogPath:  seamlessLog,
@@ -2358,12 +2383,17 @@ func parseNextArgs(rest []string) (runOptions, []string, bool) {
 		return runOptions{}, nil, false
 	}
 	resumeLast := false
+	noPicker := false
 	cleaned := make([]string, 0, len(rest))
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		if a == "--" {
 			cleaned = append(cleaned, rest[i:]...)
 			break
+		}
+		if a == "--auto" || a == "--no-picker" {
+			noPicker = true
+			continue
 		}
 		if a == "--resume" || a == "-r" {
 			// Bare `--resume` / `-r` (no following value, or followed by another flag) -> resumeLast shorthand.
@@ -2378,9 +2408,13 @@ func parseNextArgs(rest []string) (runOptions, []string, bool) {
 		}
 		cleaned = append(cleaned, a)
 	}
+	if len(cleaned) == 0 && !resumeLast {
+		return runOptions{noPicker: noPicker, forceNext: true}, nil, false
+	}
 	opts, pass := parseRunFlags(cleaned)
 	opts.forceNext = true
 	opts.resumeLast = resumeLast
+	opts.noPicker = noPicker
 	return opts, pass, true
 }
 
@@ -2397,7 +2431,7 @@ func bootstrapFirstRun(v *vault.Vault, argv []string, explicitDir bool) {
 	_ = explicitDir
 	if len(argv) > 0 {
 		switch argv[0] {
-		case "-h", "--help", "help", "-V", "--version", "_verify", "_warm":
+		case "-h", "--help", "help", "-V", "--version", "_verify", "_warm", "_hook":
 			return
 		}
 		// Never mutate state on unknown/typo subcommands
@@ -2471,6 +2505,11 @@ func cmdResume(v *vault.Vault, rest []string) int {
 }
 
 func runCLI(argv []string, stateDir string) int {
+	// Ultra-fast zero-IO dispatch for Antigravity PreInvocation hook (`agy-pro _hook`):
+	// avoids touching state.json or initializing i18n on the 99.9% of turns that aren't `/next`.
+	if len(argv) > 0 && argv[0] == "_hook" {
+		return slash.RunHook(stateDir, os.Stdin, os.Stdout)
+	}
 	explicitDir := stateDir != "" || os.Getenv("AGY_PRO_STATE_DIR") != ""
 	if stateDir == "" {
 		stateDir = os.Getenv("AGY_PRO_STATE_DIR")
@@ -2534,7 +2573,58 @@ func runCLI(argv []string, stateDir string) int {
 			fmt.Println(i18n.T("next.usage"))
 			return 0
 		}
-		if opts, pass, launch := parseNextArgs(rest); launch {
+		opts, pass, launch := parseNextArgs(rest)
+		if opts.flagErr != "" {
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), opts.flagErr)
+			return 2
+		}
+		isInteractiveTTY := !opts.noPicker && opts.explicitAccount == "" && !isPrintModeArgs(pass) &&
+			term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+		if isInteractiveTTY {
+			accounts := v.ListAccounts()
+			st := v.LoadState()
+			order := v.OrderedEmails(accounts, st)
+			if len(order) == 0 {
+				fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")),
+					i18n.T("common.pool_empty_err", ui.SHeadDim.Render("agy-pro auth login"), ui.SHeadDim.Render("agy-pro auth import <dir>")))
+				return 1
+			}
+			effReserve := st.ReservePct
+			if opts.hasReserve {
+				effReserve = opts.reservePct
+			}
+			picked, pickErr := tui.RunAccountPicker(v, vault.FindAgyBinary(), effReserve, launch)
+			if pickErr != nil {
+				fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), pickErr)
+				return 1
+			}
+			if !picked.Selected || picked.Email == "" {
+				return 0
+			}
+			if launch {
+				opts.explicitAccount = picked.Email
+				opts.forceNext = false
+				opts.pinInitial = true
+				return cmdRun(v, pass, opts)
+			}
+			old := st.Active
+			if old == "" {
+				old = i18n.T("common.none")
+			}
+			_ = v.UpdateState(func(s *vault.State) {
+				s.Active = picked.Email
+				s.Order = order
+				delete(s.Cooldowns, picked.Email)
+				delete(s.PoolCooldowns, picked.Email)
+			})
+			if acct := accounts[picked.Email]; acct != nil {
+				_ = v.ActivateToken(acct)
+			}
+			m := ui.MaskEnabled()
+			fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("next.ok", ui.SDim.Render(ui.DisplayEmail(old, m)), ui.SAccentB.Render("→"), ui.SBold.Render(ui.DisplayEmail(picked.Email, m))))
+			return 0
+		}
+		if launch {
 			return cmdRun(v, pass, opts)
 		}
 		accounts := v.ListAccounts()
@@ -2555,6 +2645,9 @@ func runCLI(argv []string, stateDir string) int {
 			s.Active = nxt
 			s.Order = order
 		})
+		if acct := accounts[nxt]; acct != nil {
+			_ = v.ActivateToken(acct)
+		}
 		fmt.Printf("%s %s\n", ui.SGoodB.Render("✓"), i18n.T("next.ok", ui.SDim.Render(old), ui.SAccentB.Render("→"), ui.SBold.Render(nxt)))
 		return 0
 	case "use":

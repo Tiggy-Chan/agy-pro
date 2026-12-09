@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/runner"
 	"github.com/Tiggy-Chan/agy-pro/internal/seamless"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
@@ -61,6 +62,8 @@ type LiveState struct {
 	ControlURL       string        `json:"control_url"`
 	ControlToken     string        `json:"control_token,omitempty"`
 	ActiveEmail      string        `json:"active_email"`
+	PinnedEmail      string        `json:"pinned_email,omitempty"`
+	Locked           bool          `json:"locked,omitempty"`
 	FailoverCount    int           `json:"failover_count"`
 	LastSwitchAt     float64       `json:"last_switch_at,omitempty"`
 	LastSwitchReason string        `json:"last_switch_reason,omitempty"`
@@ -110,9 +113,33 @@ func LoadLiveState(stateDir string) (*LiveState, error) {
 	return &st, nil
 }
 
-// RequestLiveSwitch asks a running `agy-pro app` supervisor to hot-swap the Desktop App
+// RequestLiveSwitch asks a running `agy-pro app` supervisor to hot-swap and lock the Desktop App
 // to targetEmail immediately via its authenticated loopback control API.
 func RequestLiveSwitch(ctx context.Context, stateDir, targetEmail, reason string) (*LiveState, error) {
+	return requestLiveControl(ctx, stateDir, map[string]any{
+		"email":  targetEmail,
+		"reason": reason,
+	})
+}
+
+// RequestLiveNext asks a running `agy-pro app` supervisor to hot-swap the Desktop App to the next
+// eligible account (or a matched keyword) for the specified model pool.
+func RequestLiveNext(ctx context.Context, stateDir, targetKeyword string, pool router.Pool, reason string) (*LiveState, error) {
+	return requestLiveControl(ctx, stateDir, map[string]any{
+		"target": targetKeyword,
+		"pool":   string(pool),
+		"reason": reason,
+	})
+}
+
+// RequestLiveUnpin releases any manual account lock on a running `agy-pro app` supervisor.
+func RequestLiveUnpin(ctx context.Context, stateDir string) (*LiveState, error) {
+	return requestLiveControl(ctx, stateDir, map[string]any{
+		"unpin": true,
+	})
+}
+
+func requestLiveControl(ctx context.Context, stateDir string, payload map[string]any) (*LiveState, error) {
 	st, err := LoadLiveState(stateDir)
 	if err != nil {
 		return nil, err
@@ -120,10 +147,7 @@ func RequestLiveSwitch(ctx context.Context, stateDir, targetEmail, reason string
 	if st == nil || st.ControlURL == "" || st.ControlToken == "" {
 		return nil, ErrNoManagedSession
 	}
-	body, _ := json.Marshal(map[string]string{
-		"email":  targetEmail,
-		"reason": reason,
-	})
+	body, _ := json.Marshal(payload)
 	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(st.ControlURL, "/")+"/switch", bytes.NewReader(body))
@@ -244,11 +268,24 @@ func (cs *ControlServer) Token() string {
 	return cs.token
 }
 
+func (cs *ControlServer) syncProviderLocked() {
+	if cs.provider == nil {
+		return
+	}
+	if cur := cs.provider.CurrentEmail(); cur != "" {
+		cs.state.ActiveEmail = cur
+	}
+	pinned, locked := cs.provider.PinnedEmail()
+	cs.state.PinnedEmail = pinned
+	cs.state.Locked = locked
+}
+
 func (cs *ControlServer) RecordSwitch(oldEmail, newEmail, reason string) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	now := float64(time.Now().UnixNano()) / 1e9
 	cs.state.ActiveEmail = newEmail
+	cs.syncProviderLocked()
 	cs.state.FailoverCount++
 	cs.state.LastSwitchAt = now
 	cs.state.LastSwitchReason = reason
@@ -274,6 +311,7 @@ func (cs *ControlServer) SetAppPID(pid int) {
 func (cs *ControlServer) Snapshot() *LiveState {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	cs.syncProviderLocked()
 	return cs.state.PublicCopy()
 }
 
@@ -319,31 +357,49 @@ func (cs *ControlServer) handleSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Email  string `json:"email"`
+		Target string `json:"target"`
+		Pool   string `json:"pool"`
 		Reason string `json:"reason"`
+		Unpin  bool   `json:"unpin"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	if email == "" {
-		http.Error(w, "email is required", http.StatusBadRequest)
+	if cs.provider == nil {
+		http.Error(w, "token provider unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if req.Unpin {
+		cs.provider.Unpin()
+		cs.mu.Lock()
+		cs.syncProviderLocked()
+		_ = cs.persistLocked()
+		snap := cs.state.PublicCopy()
+		cs.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snap)
 		return
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "manual hot-swap"
 	}
-	if cs.provider == nil {
-		http.Error(w, "token provider unavailable", http.StatusServiceUnavailable)
-		return
+	target := strings.TrimSpace(req.Email)
+	if target == "" {
+		target = strings.TrimSpace(req.Target)
 	}
-	if _, err := cs.provider.SwitchTo(email, reason); err != nil {
+	if _, _, _, err := cs.provider.SwitchNext(target, router.Pool(strings.ToLower(strings.TrimSpace(req.Pool))), reason); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	cs.mu.Lock()
+	cs.syncProviderLocked()
+	_ = cs.persistLocked()
+	snap := cs.state.PublicCopy()
+	cs.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(cs.Snapshot())
+	_ = json.NewEncoder(w).Encode(snap)
 }
 
 func (cs *ControlServer) Close() {
@@ -435,7 +491,9 @@ func LaunchDesktop(ctx context.Context, opts LaunchOptions) (int, error) {
 			if c := ctrlPtr.Load(); c != nil {
 				c.RecordSwitch(oldEmail, newEmail, reason)
 			}
-			notifier.NotifyFailover(oldEmail, newEmail, "Antigravity Desktop")
+			if reason != "manual-slash-next" && !strings.HasPrefix(reason, "mcp ") {
+				notifier.NotifyFailover(oldEmail, newEmail, "Antigravity Desktop")
+			}
 			if opts.OnSwitch != nil {
 				opts.OnSwitch(oldEmail, newEmail, reason)
 			}

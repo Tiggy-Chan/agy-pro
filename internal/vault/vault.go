@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the build version string, overridable via -ldflags "-X .../internal/vault.Version=...".
-var Version = "0.1.7"
+var Version = "0.1.8"
 
 const (
 	Author  = "Tiggy-Chan"
@@ -32,6 +32,7 @@ const (
 
 const (
 	DefaultAutoCompact       = "90%"
+	DefaultReservePct        = 2.0
 	StrategyDrain            = "drain"
 	StrategyBalanced         = "balanced"
 	AutoCompactEnvKey        = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
@@ -41,6 +42,8 @@ const (
 	SeamlessActiveCAEnv      = "AGY_PRO_SEAMLESS_ACTIVE_CA"
 	SeamlessOrigProxyEnv     = "AGY_PRO_SEAMLESS_ORIG_HTTPS_PROXY"
 	SeamlessOrigSSLCertEnv   = "AGY_PRO_SEAMLESS_ORIG_SSL_CERT_FILE"
+	CtrlURLEnvKey            = "AGY_PRO_CTRL_URL"
+	CtrlTokenEnvKey          = "AGY_PRO_CTRL_TOKEN"
 )
 
 var StripEnvKeys = []string{
@@ -87,6 +90,7 @@ type State struct {
 	Order              []string             `json:"order"`
 	Strategy           string               `json:"strategy,omitempty"`
 	ReservePct         float64              `json:"reserve_pct,omitempty"`
+	ReserveConfigured  bool                 `json:"reserve_configured,omitempty"`
 	AutoCompact        string               `json:"auto_compact,omitempty"`
 	NotifyDisabled     bool                 `json:"notify_disabled,omitempty"`
 	AwakeDisabled      bool                 `json:"awake_disabled,omitempty"`
@@ -478,7 +482,9 @@ func CleanNativeEnvWithCompact(overrideHome, autoCompact string, forceCompact bo
 	activeSeamlessCA := strings.TrimSpace(os.Getenv(SeamlessActiveCAEnv))
 	origHTTPSProxy := strings.TrimSpace(os.Getenv(SeamlessOrigProxyEnv))
 	origSSLCert := strings.TrimSpace(os.Getenv(SeamlessOrigSSLCertEnv))
-	stripSeamlessEnv := activeSeamlessProxy != "" || activeSeamlessCA != ""
+	stripSeamlessEnv := activeSeamlessProxy != "" || activeSeamlessCA != "" ||
+		strings.TrimSpace(os.Getenv(CtrlURLEnvKey)) != "" ||
+		strings.TrimSpace(os.Getenv(CtrlTokenEnvKey)) != ""
 
 	out := make([]string, 0, len(orig)+8)
 	hasCompactEnv := false
@@ -500,7 +506,9 @@ func CleanNativeEnvWithCompact(overrideHome, autoCompact string, forceCompact bo
 			case strings.EqualFold(k, SeamlessActiveProxyEnv),
 				strings.EqualFold(k, SeamlessActiveCAEnv),
 				strings.EqualFold(k, SeamlessOrigProxyEnv),
-				strings.EqualFold(k, SeamlessOrigSSLCertEnv):
+				strings.EqualFold(k, SeamlessOrigSSLCertEnv),
+				strings.EqualFold(k, CtrlURLEnvKey),
+				strings.EqualFold(k, CtrlTokenEnvKey):
 				continue
 			case (strings.EqualFold(k, "HTTPS_PROXY")) && activeSeamlessProxy != "" && strings.TrimSpace(val) == activeSeamlessProxy:
 				continue
@@ -815,12 +823,35 @@ func (v *Vault) EnsureDirs() error {
 func newEmptyState() *State {
 	return &State{
 		Order:         []string{},
+		ReservePct:    DefaultReservePct,
 		AutoCompact:   DefaultAutoCompact,
 		Cooldowns:     map[string]*Cooldown{},
 		PoolCooldowns: map[string]map[string]*Cooldown{},
 		Quotas:        map[string]*Quota{},
 		LastConv:      map[string]string{},
 	}
+}
+
+// StepReservePct moves reserve threshold cleanly along [0, 2, 5, 10, 15, 20, 25, 30].
+func StepReservePct(cur float64, dir int) float64 {
+	steps := []float64{0, 2, 5, 10, 15, 20, 25, 30}
+	if dir > 0 {
+		for _, s := range steps {
+			if s > cur+1e-6 {
+				return s
+			}
+		}
+		return steps[len(steps)-1]
+	}
+	if dir < 0 {
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i] < cur-1e-6 {
+				return steps[i]
+			}
+		}
+		return steps[0]
+	}
+	return cur
 }
 
 func (v *Vault) LoadState() *State {
@@ -840,8 +871,13 @@ func (v *Vault) LoadState() *State {
 	if err != nil {
 		return st
 	}
-	if err := json.Unmarshal(data, st); err != nil {
+	var disk State
+	if err := json.Unmarshal(data, &disk); err != nil {
 		return newEmptyState()
+	}
+	st = &disk
+	if st.ReservePct == 0 && !st.ReserveConfigured {
+		st.ReservePct = DefaultReservePct
 	}
 	if st.Order == nil {
 		st.Order = []string{}
@@ -927,6 +963,10 @@ func (v *Vault) EnsureFirstRunConfig(homeDir string, applyLaunchctl bool) (bool,
 		if strings.TrimSpace(st.AutoCompact) == "" {
 			st.AutoCompact = DefaultAutoCompact
 		}
+		if !st.ReserveConfigured && st.ReservePct == 0 {
+			st.ReservePct = DefaultReservePct
+		}
+		st.ReserveConfigured = true
 		eff := EffectiveAutoCompact(st)
 		if homeDir != "" && eff != "" {
 			touched = SyncShellAutoCompact(homeDir, eff, false)

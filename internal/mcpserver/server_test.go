@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/desktop"
+	"github.com/Tiggy-Chan/agy-pro/internal/seamless"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
@@ -121,5 +123,55 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "-32600") || !strings.Contains(errOut.String(), "-32602") {
 		t.Fatalf("expected -32600 for id:null and -32602 for unknown tool, got: %s", errOut.String())
+	}
+}
+
+func TestMCPLiveDesktopLockAndUnpin(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv(vault.CtrlURLEnvKey, "")
+	t.Setenv(vault.CtrlTokenEnvKey, "")
+
+	v := vault.New(filepath.Join(tmp, "pool"))
+	for _, em := range []string{"alice@example.com", "bob@example.com"} {
+		tok := filepath.Join(tmp, em+".tok")
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": em,
+			"token":          map[string]any{"access_token": "a-" + em, "refresh_token": "r-" + em, "expiry": "2030-01-01T00:00:00Z"},
+		})
+		_ = os.WriteFile(tok, raw, 0o600)
+		_, _ = v.ImportTokenFile(tok)
+	}
+
+	prov := seamless.NewVaultTokenProvider(v, "/usr/bin/true", "alice@example.com", 2, true, nil)
+	cs, err := desktop.StartControlServer(v.StateDir, prov, desktop.LiveState{
+		PID:         os.Getpid(),
+		ActiveEmail: "alice@example.com",
+	})
+	if err != nil {
+		t.Fatalf("StartControlServer: %v", err)
+	}
+	defer cs.Close()
+
+	srv := New(v, "/usr/bin/true")
+	// 1. Lock & switch to bob via MCP switch_account
+	res := srv.toolSwitchAccount(context.Background(), json.RawMessage(`{"account":"bob"}`))
+	if res.IsError {
+		t.Fatalf("switch_account failed: %+v", res)
+	}
+	_, snap := srv.collectPoolSnapshot(context.Background(), false, false)
+	if snap["locked"] != true || snap["pinned_email"] != "bob@example.com" {
+		t.Fatalf("expected locked bob@example.com in pool snapshot, got locked=%v pinned=%v", snap["locked"], snap["pinned_email"])
+	}
+
+	// 2. Unlock via MCP switch_account {unpin:true}
+	unp := srv.toolSwitchAccount(context.Background(), json.RawMessage(`{"unpin":true}`))
+	if unp.IsError {
+		t.Fatalf("switch_account unpin failed: %+v", unp)
+	}
+	_, snap2 := srv.collectPoolSnapshot(context.Background(), false, false)
+	if snap2["locked"] != false || snap2["pinned_email"] != "" {
+		t.Fatalf("expected unlocked after unpin, got locked=%v pinned=%v", snap2["locked"], snap2["pinned_email"])
 	}
 }

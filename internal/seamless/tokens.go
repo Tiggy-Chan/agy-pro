@@ -2,6 +2,7 @@ package seamless
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,15 @@ type CooldownTokenProvider interface {
 	RecordPoolCooldown(failedEmail string, pool router.Pool, cooldownSec int, reason string)
 }
 
+// SwitchableTokenProvider optionally extends TokenProvider with live in-session account hot-swap
+// and manual pin/lock controls (used by /next, Desktop Workbench UI, and MCP switch_account).
+type SwitchableTokenProvider interface {
+	SwitchNext(targetKeyword string, pool router.Pool, reason string) (oldEmail, newEmail string, locked bool, err error)
+	Unpin() (activeEmail string)
+	PinnedEmail() (email string, locked bool)
+	SwitchCount() int
+}
+
 var probeAccountCLIFn = quota.ProbeAccountCLI
 
 // VaultTokenProvider manages live multi-account OAuth tokens backed by *vault.Vault.
@@ -47,6 +57,9 @@ type VaultTokenProvider struct {
 
 	mu              sync.Mutex
 	currentEmail    string
+	pinnedEmail     string
+	locked          bool
+	switchCount     int
 	accounts        map[string]*vault.Account
 	order           []string
 	cachedState     *vault.State
@@ -146,7 +159,45 @@ func (p *VaultTokenProvider) CurrentEmail() string {
 	return p.currentEmail
 }
 
-// SwitchTo manually hot-swaps the active serving account in-place without restarting
+// PinCurrent pins the active account in-memory so balanced routing or reserve thresholds
+// do not bounce requests away from a user-selected account (auto-clears on 429 failover or Unpin).
+func (p *VaultTokenProvider) PinCurrent(email string, lock bool) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return
+	}
+	p.mu.Lock()
+	p.currentEmail = email
+	p.pinnedEmail = email
+	p.locked = lock
+	p.mu.Unlock()
+}
+
+// PinnedEmail returns the currently pinned account email and whether it was explicitly locked.
+func (p *VaultTokenProvider) PinnedEmail() (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pinnedEmail, p.locked
+}
+
+// SwitchCount returns the number of live switches performed in this session.
+func (p *VaultTokenProvider) SwitchCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.switchCount
+}
+
+// Unpin clears any manual account lock/pin and resumes automatic routing immediately.
+func (p *VaultTokenProvider) Unpin() string {
+	p.mu.Lock()
+	p.pinnedEmail = ""
+	p.locked = false
+	cur := p.currentEmail
+	p.mu.Unlock()
+	return cur
+}
+
+// SwitchTo manually hot-swaps and locks the active serving account in-place without restarting
 // the child CLI or Desktop App process, warming the target token before activating.
 func (p *VaultTokenProvider) SwitchTo(targetEmail, reason string) (string, error) {
 	targetEmail = strings.ToLower(strings.TrimSpace(targetEmail))
@@ -172,6 +223,11 @@ func (p *VaultTokenProvider) SwitchTo(targetEmail, reason string) (string, error
 	p.mu.Lock()
 	oldEmail := p.currentEmail
 	p.currentEmail = targetEmail
+	p.pinnedEmail = targetEmail
+	p.locked = true
+	if oldEmail != targetEmail {
+		p.switchCount++
+	}
 	orderCopy := append([]string(nil), p.order...)
 	cb := p.onSwitch
 	p.mu.Unlock()
@@ -191,6 +247,114 @@ func (p *VaultTokenProvider) SwitchTo(targetEmail, reason string) (string, error
 	}
 	p.prewarmNextStandbyAsync(targetEmail)
 	return targetEmail, nil
+}
+
+// SwitchNext performs an explicit in-session account switch (triggered by `/next`, `/next <keyword>`,
+// or Desktop Workbench lock/switch).
+//   - Empty targetKeyword: advances to the next eligible account for `pool` strictly respecting
+//     the current routing strategy and reserve threshold (soft-pinned so balanced strategy does not
+//     bounce back on the next turn; clears any prior manual lock).
+//   - Non-empty targetKeyword: matches exact email or unique substring, clears target cooldowns,
+//     and explicitly locks onto that account until Unpin, /next, or 429 failover.
+func (p *VaultTokenProvider) SwitchNext(targetKeyword string, pool router.Pool, reason string) (string, string, bool, error) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "manual-slash-next"
+	}
+	p.mu.Lock()
+	oldEmail := p.currentEmail
+	p.accounts = p.vault.ListAccounts()
+	st := p.vault.LoadState()
+	p.order = p.vault.OrderedEmails(p.accounts, st)
+	if len(p.order) == 0 {
+		p.mu.Unlock()
+		return oldEmail, "", false, errors.New("account pool is empty")
+	}
+
+	now := float64(time.Now().UnixNano()) / 1e9
+	quotas := quota.Effective(st, now)
+	kw := strings.ToLower(strings.TrimSpace(targetKeyword))
+	var nextEmail string
+	explicitLock := false
+
+	if kw == "" {
+		effPool := pool
+		if effPool == router.PoolAny {
+			effPool = router.PoolGemini
+		}
+		stCopy := cloneStateForRouting(st)
+		picked, why := router.PickForPool(p.order, oldEmail, effPool, stCopy, quotas, true, p.reservePct, now)
+		if picked == "" {
+			p.mu.Unlock()
+			return oldEmail, "", p.locked, errors.New("no available account in pool (" + why + ")")
+		}
+		if picked == oldEmail {
+			p.mu.Unlock()
+			return oldEmail, oldEmail, p.locked, errors.New("no other available account in pool")
+		}
+		nextEmail = picked
+	} else {
+		var hits []string
+		for _, e := range p.order {
+			if e == kw {
+				hits = []string{e}
+				break
+			}
+			if strings.Contains(e, kw) {
+				hits = append(hits, e)
+			}
+		}
+		if len(hits) == 0 {
+			p.mu.Unlock()
+			return oldEmail, "", p.locked, fmt.Errorf("no account matched %q", targetKeyword)
+		}
+		if len(hits) > 1 {
+			p.mu.Unlock()
+			return oldEmail, "", p.locked, fmt.Errorf("multiple accounts matched %q: %s", targetKeyword, strings.Join(hits, ", "))
+		}
+		nextEmail = hits[0]
+		explicitLock = true
+	}
+
+	nextAcct := p.accounts[nextEmail]
+	if nextAcct == nil {
+		p.mu.Unlock()
+		return oldEmail, "", p.locked, fmt.Errorf("account %s not found in vault", nextEmail)
+	}
+	orderCopy := append([]string(nil), p.order...)
+	p.mu.Unlock()
+
+	if tok, err := p.ensureFreshToken(nextAcct, false); err != nil || tok == "" {
+		if err == nil {
+			err = errors.New("empty access token")
+		}
+		return oldEmail, "", false, fmt.Errorf("failed to obtain access token for %s: %w", nextEmail, err)
+	}
+
+	p.mu.Lock()
+	p.currentEmail = nextEmail
+	p.pinnedEmail = nextEmail
+	p.locked = explicitLock
+	if nextEmail != oldEmail {
+		p.switchCount++
+	}
+	p.cachedState = nil
+	cb := p.onSwitch
+	p.mu.Unlock()
+
+	_ = p.vault.UpdateState(func(s *vault.State) {
+		s.Active = nextEmail
+		s.Order = orderCopy
+		if explicitLock {
+			delete(s.Cooldowns, nextEmail)
+			delete(s.PoolCooldowns, nextEmail)
+		}
+	})
+	_ = p.vault.ActivateToken(nextAcct)
+	if cb != nil && nextEmail != oldEmail {
+		cb(oldEmail, nextEmail, reason)
+	}
+	p.prewarmNextStandbyAsync(nextEmail)
+	return oldEmail, nextEmail, explicitLock, nil
 }
 
 func (p *VaultTokenProvider) Current() (string, string, error) {
@@ -260,9 +424,18 @@ func (p *VaultTokenProvider) CurrentForPool(pool router.Pool) (string, string, e
 	now := float64(time.Now().UnixNano()) / 1e9
 	p.mu.Lock()
 	curEmail := p.currentEmail
+	pinned := p.pinnedEmail
 	st := p.snapshotStateLocked(false)
 	quotas := quota.Effective(st, now)
-	chosen, _ := router.PickForPool(p.order, curEmail, pool, st, quotas, false, p.reservePct, now)
+	var chosen string
+	if pinned != "" {
+		if ok, _ := router.AccountAvailabilityForPool(pinned, pool, st, quotas, now); ok && p.accounts[pinned] != nil {
+			chosen = pinned
+		}
+	}
+	if chosen == "" {
+		chosen, _ = router.PickForPool(p.order, curEmail, pool, st, quotas, false, p.reservePct, now)
+	}
 	if chosen == "" {
 		chosen = curEmail
 	}
@@ -355,8 +528,13 @@ func (p *VaultTokenProvider) FailoverForPoolWithCooldown(failedEmail string, poo
 	// pinned on currentEmail so Desktop LiveState.ActiveEmail is not corrupted.
 	var cb func(oldEmail, newEmail, reason string)
 	p.mu.Lock()
+	if failedEmail == p.pinnedEmail && pool == router.PoolGemini {
+		p.pinnedEmail = ""
+		p.locked = false
+	}
 	if failedEmail == p.currentEmail && pool == router.PoolGemini {
 		p.currentEmail = chosenEmail
+		p.switchCount++
 		p.cachedState = nil
 		_ = p.vault.UpdateState(func(s *vault.State) {
 			s.Active = chosenEmail
@@ -515,6 +693,11 @@ func (p *VaultTokenProvider) failoverGlobalWithCooldown(failedEmail string, cool
 
 	p.mu.Lock()
 	p.currentEmail = chosenEmail
+	if failedEmail == p.pinnedEmail {
+		p.pinnedEmail = ""
+		p.locked = false
+	}
+	p.switchCount++
 	p.cachedState = nil
 	_ = p.vault.UpdateState(func(s *vault.State) {
 		s.Active = chosenEmail

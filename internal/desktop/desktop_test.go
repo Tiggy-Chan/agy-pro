@@ -73,17 +73,35 @@ func TestControlServerAuthLiveSwitchAndStaleCleanup(t *testing.T) {
 		t.Fatalf("unexpected QueryLiveStatus: %+v err=%v", st, err)
 	}
 
-	// 3. RequestLiveSwitch hot-swaps active serving account to bob@example.com in-place
+	// 3. RequestLiveSwitch hot-swaps and locks active serving account to bob@example.com in-place
 	updated, err := RequestLiveSwitch(context.Background(), v.StateDir, "bob@example.com", "test switch")
 	if err != nil {
 		t.Fatalf("RequestLiveSwitch: %v", err)
 	}
 	gotSwitched, _ := switchedTo.Load().(string)
-	if updated.ActiveEmail != "bob@example.com" || updated.FailoverCount != 1 || gotSwitched != "bob@example.com" {
-		t.Fatalf("expected hot-swap to bob@example.com, got %+v switchedTo=%q", updated, gotSwitched)
+	if updated.ActiveEmail != "bob@example.com" || !updated.Locked || updated.PinnedEmail != "bob@example.com" || updated.FailoverCount != 1 || gotSwitched != "bob@example.com" {
+		t.Fatalf("expected hot-swap & lock to bob@example.com, got %+v switchedTo=%q", updated, gotSwitched)
 	}
 	if got := prov.CurrentEmail(); got != "bob@example.com" {
 		t.Fatalf("expected provider CurrentEmail=bob@example.com, got %q", got)
+	}
+
+	// 3b. RequestLiveUnpin releases the manual lock while preserving active account
+	unlocked, err := RequestLiveUnpin(context.Background(), v.StateDir)
+	if err != nil {
+		t.Fatalf("RequestLiveUnpin: %v", err)
+	}
+	if unlocked.Locked || unlocked.PinnedEmail != "" || unlocked.ActiveEmail != "bob@example.com" {
+		t.Fatalf("expected unlocked state on bob@example.com, got %+v", unlocked)
+	}
+
+	// 3c. RequestLiveNext advances back to alice@example.com without setting manual lock
+	nextSt, err := RequestLiveNext(context.Background(), v.StateDir, "", "", "manual-slash-next")
+	if err != nil {
+		t.Fatalf("RequestLiveNext: %v", err)
+	}
+	if nextSt.ActiveEmail != "alice@example.com" || nextSt.Locked {
+		t.Fatalf("expected RequestLiveNext -> alice@example.com (locked=false), got %+v", nextSt)
 	}
 
 	// 4. Close removes desktop-live.json; stale dead PID file is cleaned on LoadLiveState
