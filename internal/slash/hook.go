@@ -323,17 +323,87 @@ type nextResult struct {
 	pool      router.Pool
 	reserve   float64
 	masked    bool
+	ctxTokens int
 	errMsg    string
+}
+
+// HighContextWarnTokens is the context-size threshold (200k tokens) above which switching
+// accounts invalidates the prompt cache and triggers a heavy cold-prefill on the new account.
+const HighContextWarnTokens = 200_000
+
+// ReadLatestContextTokens inspects the tail of a session transcript.jsonl (at most 128 KiB)
+// and returns the most recent PLANNER_RESPONSE total context size (input_tokens + cache_read_tokens).
+func ReadLatestContextTokens(transcriptPath string) int {
+	p := strings.TrimSpace(transcriptPath)
+	if p == "" {
+		return 0
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return 0
+	}
+	const tailMax = 128 * 1024
+	offset := int64(0)
+	if info.Size() > tailMax {
+		offset = info.Size() - tailMax
+	}
+	buf := make([]byte, info.Size()-offset)
+	n, err := f.ReadAt(buf, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0
+	}
+	lines := strings.Split(string(buf[:n]), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if ln == "" || !strings.Contains(ln, `"PLANNER_RESPONSE"`) {
+			continue
+		}
+		var rec struct {
+			Type            string `json:"type"`
+			InputTokens     int    `json:"input_tokens"`
+			CacheReadTokens int    `json:"cache_read_tokens"`
+		}
+		if json.Unmarshal([]byte(ln), &rec) == nil && rec.Type == "PLANNER_RESPONSE" {
+			total := rec.InputTokens + rec.CacheReadTokens
+			if total > 0 {
+				return total
+			}
+		}
+	}
+	return 0
+}
+
+func formatHighCtxWarning(ctxTokens int, md bool) string {
+	if ctxTokens < HighContextWarnTokens {
+		return ""
+	}
+	k := float64(ctxTokens) / 1000.0
+	if isZH() {
+		if md {
+			return fmt.Sprintf("\n\n> ⚠️ **高上下文预警（约 %.0fk tokens）**：跨账号切换后 Prompt Cache 会失效，新账号首轮需冷启动重吞全部上下文。建议先 `/compact` 或新开会话承接，避免瞬间打穿新号 5h 额度。", k)
+		}
+		return fmt.Sprintf("\n⚠ 高上下文预警（约 %.0fk tokens）：跨号切换后 Prompt Cache 将失效，建议先 /compact 或新开会话承接，避免瞬间打穿新号 5h 额度。", k)
+	}
+	if md {
+		return fmt.Sprintf("\n\n> ⚠️ **High-Context Warning (~%.0fk tokens)**: Prompt cache resets across accounts, so the next turn will cold-prefill the full context on the new account. Consider `/compact` or a fresh session first.", k)
+	}
+	return fmt.Sprintf("\n⚠ High-context warning (~%.0fk tokens): prompt cache resets across accounts; consider /compact or a fresh session first to avoid burning the new account's 5h quota.", k)
 }
 
 func executeNext(v *vault.Vault, in preInvocationInput, target string, pool router.Pool, masked bool) nextResult {
 	st := v.LoadState()
 	desktopSurf := isDesktopSurface(in)
 	base := nextResult{
-		desktop: desktopSurf,
-		pool:    pool,
-		reserve: st.ReservePct,
-		masked:  masked,
+		desktop:   desktopSurf,
+		pool:      pool,
+		reserve:   st.ReservePct,
+		masked:    masked,
+		ctxTokens: ReadLatestContextTokens(in.TranscriptPath),
 	}
 
 	// 1. Fast path: per-session loopback control API (works for both `agy-pro` CLI & `agy-pro app` Desktop)
@@ -511,11 +581,12 @@ func formatNextPlain(v *vault.Vault, r nextResult) string {
 	if r.reserve > 0 {
 		metaTag = fmt.Sprintf(" (reserve %.0f%%)", r.reserve)
 	}
+	warn := formatHighCtxWarning(r.ctxTokens, false)
 	if r.live {
 		if isZH() {
-			return fmt.Sprintf("agy-pro · ✓ 已在当前会话无感热切账号: %s → %s%s%s%s\n零中断立即生效，后续对话将直接使用新账号（0 Token）", oldDisp, newDisp, lockTag, qNote, metaTag)
+			return fmt.Sprintf("agy-pro · ✓ 已在当前会话无感热切账号: %s → %s%s%s%s\n零中断立即生效，后续对话将直接使用新账号（0 Token）%s", oldDisp, newDisp, lockTag, qNote, metaTag, warn)
 		}
-		return fmt.Sprintf("agy-pro · ✓ Hot-swapped live session account: %s → %s%s%s%s\nActive immediately with zero interruption (0 tokens).", oldDisp, newDisp, lockTag, qNote, metaTag)
+		return fmt.Sprintf("agy-pro · ✓ Hot-swapped live session account: %s → %s%s%s%s\nActive immediately with zero interruption (0 tokens).%s", oldDisp, newDisp, lockTag, qNote, metaTag, warn)
 	}
 	if r.desktop {
 		if isZH() {
@@ -550,11 +621,12 @@ func formatNextMD(v *vault.Vault, r nextResult) string {
 			lockTag = " · 🔒 **Locked**"
 		}
 	}
+	warn := formatHighCtxWarning(r.ctxTokens, true)
 	if r.live {
 		if isZH() {
-			return fmt.Sprintf("✓ **agy-pro** · 已在当前会话**无感热切账号**：`%s` → **`%s`**%s%s\n\n> 零中断立即生效，后续对话将直接使用新账号（0 Token）。", oldDisp, newDisp, lockTag, qNote)
+			return fmt.Sprintf("✓ **agy-pro** · 已在当前会话**无感热切账号**：`%s` → **`%s`**%s%s\n\n> 零中断立即生效，后续对话将直接使用新账号（0 Token）。%s", oldDisp, newDisp, lockTag, qNote, warn)
 		}
-		return fmt.Sprintf("✓ **agy-pro** · Hot-swapped live session account: `%s` → **`%s`**%s%s\n\n> Active immediately with zero interruption (0 tokens).", oldDisp, newDisp, lockTag, qNote)
+		return fmt.Sprintf("✓ **agy-pro** · Hot-swapped live session account: `%s` → **`%s`**%s%s\n\n> Active immediately with zero interruption (0 tokens).%s", oldDisp, newDisp, lockTag, qNote, warn)
 	}
 	if r.desktop {
 		if isZH() {

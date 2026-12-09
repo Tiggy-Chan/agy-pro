@@ -71,8 +71,16 @@ func cmdWeb(v *vault.Vault, args []string) int {
 		return cmdWebStrategy(v, rest)
 	case "policy":
 		return cmdWebPolicy(v, rest)
-	case "run", "delegate", "ask":
+	case "run", "delegate":
 		return cmdWebRun(v, rest)
+	case "ask", "native":
+		return cmdWebNative(v, "", rest)
+	case "research", "deep-research":
+		return cmdWebNative(v, "deep_research", rest)
+	case "image", "img":
+		return cmdWebNative(v, "image", rest)
+	case "media":
+		return cmdWebNative(v, "", rest)
 	case "workspace", "ws", "root":
 		return cmdWebWorkspace(v, rest)
 	case "tasks", "ps":
@@ -545,6 +553,123 @@ func cmdWebPolicy(v *vault.Vault, args []string) int {
 	fmt.Printf("%s %s %s\n", ui.SGoodB.Render("✓"), i18n.T("web.policy.saved"), ui.SBold.Render(norm))
 	if synced, err := plugin.SyncWebPolicyRule("", norm); err == nil && synced {
 		fmt.Printf("  %s %s\n", ui.SGood.Render("✓"), i18n.T("web.policy.synced_plugin"))
+	}
+	return 0
+}
+
+func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
+	var promptParts []string
+	var files []string
+	var account, model, saveTo, outputPath, cdpURL string
+	tool := defaultTool
+	timeoutSec := 0
+	asJSON := false
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Println("Usage: agy-pro web ask|research|image|media \"<prompt>\" [--file <path>]... [--tool deep_research|image|canvas|search] [--model pro|thinking|fast] [--account <email|u:N>] [--save <md>] [--out <img_path>] [--timeout <sec>] [--json]")
+			return 0
+		case (a == "--file" || a == "-f" || a == "--attach") && i+1 < len(args):
+			files = append(files, args[i+1])
+			i++
+		case strings.HasPrefix(a, "--file="):
+			files = append(files, strings.TrimPrefix(a, "--file="))
+		case a == "--tool" && i+1 < len(args):
+			tool = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--tool="):
+			tool = strings.TrimPrefix(a, "--tool=")
+		case a == "--model" && i+1 < len(args):
+			model = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--model="):
+			model = strings.TrimPrefix(a, "--model=")
+		case (a == "--account" || a == "-a") && i+1 < len(args):
+			account = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--account="):
+			account = strings.TrimPrefix(a, "--account=")
+		case (a == "--save" || a == "--save-to") && i+1 < len(args):
+			saveTo = args[i+1]
+			i++
+		case (a == "--out" || a == "-o") && i+1 < len(args):
+			outputPath = args[i+1]
+			i++
+		case a == "--cdp-url" && i+1 < len(args):
+			cdpURL = args[i+1]
+			i++
+		case a == "--timeout" && i+1 < len(args):
+			if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
+				timeoutSec = n
+			}
+			i++
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
+			return 2
+		default:
+			promptParts = append(promptParts, a)
+		}
+	}
+
+	prompt := strings.TrimSpace(strings.Join(promptParts, " "))
+	if prompt == "" {
+		fmt.Fprintf(os.Stderr, "%s prompt is required\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
+		return 2
+	}
+
+	var timeout time.Duration
+	if timeoutSec > 0 {
+		timeout = time.Duration(timeoutSec) * time.Second
+	}
+	store := webagent.NewStore(v.StateDir)
+	res, err := webagent.RunNative(context.Background(), store, webagent.NativeRequest{
+		Prompt:     prompt,
+		Files:      files,
+		Tool:       webagent.NormalizeNativeTool(tool),
+		Model:      model,
+		Account:    account,
+		SaveTo:     saveTo,
+		OutputPath: outputPath,
+		Timeout:    timeout,
+		CDPURL:     cdpURL,
+	})
+	if asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		if err != nil {
+			return 1
+		}
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		return 1
+	}
+	acct := res.Account
+	if acct == "" {
+		acct = fmt.Sprintf("u:%d", res.AuthUser)
+	}
+	fmt.Printf("%s Gemini Web [%s] (%s · %.1fs)\n", ui.SGoodB.Render("✓"), func() string {
+		if res.Tool == "" {
+			return "ask"
+		}
+		return res.Tool
+	}(), acct, float64(res.DurationMs)/1000.0)
+	if len(res.SavedImages) > 0 {
+		for _, img := range res.SavedImages {
+			fmt.Printf("  image: %s\n", img)
+		}
+	}
+	if res.SavedTo != "" {
+		fmt.Printf("  saved: %s\n", res.SavedTo)
+	}
+	if res.Reply != "" {
+		fmt.Printf("\n%s\n", res.Reply)
 	}
 	return 0
 }

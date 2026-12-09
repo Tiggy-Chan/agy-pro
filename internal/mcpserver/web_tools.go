@@ -157,6 +157,77 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 			},
 			"_meta": modelAndApp,
 		},
+		{
+			"name":        "gemini_web_ask",
+			"title":       "Ask Gemini Web Native (Single-Shot + Real File Uploads)",
+			"description": "Invoke Gemini Web natively (single-shot, zero Tool-Bridge overhead) using your Google AI Pro multi-account web pool. Supports native file uploads (PDF, code, diffs, logs, ZIP, video, audio, images) via CDP, optional native tool selection (deep_research, image, canvas, search), optional model override, and saving the Markdown reply to disk. Consumes zero Antigravity quota.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prompt":      map[string]any{"type": "string", "description": "Prompt for Gemini Web."},
+					"files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local file paths (PDF, MP4, WAV, PNG/JPG, code, diff, ZIP) to upload natively to Gemini Web."},
+					"tool":        map[string]any{"type": "string", "enum": []string{"", "deep_research", "image", "canvas", "search"}, "description": "Optional native Gemini Web tool to activate."},
+					"model":       map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web model override (empty keeps browser default)."},
+					"account":     map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N' (default auto-picks highest-quota Pro account)."},
+					"save_to":     map[string]any{"type": "string", "description": "Optional local path to save the Markdown text response."},
+					"output_path": map[string]any{"type": "string", "description": "Optional local file/dir path to save generated images (when tool='image')."},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 300; 720 for deep_research)."},
+				},
+				"required": []string{"prompt"},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "gemini_web_deep_research",
+			"title":       "Run Native Gemini Web Deep Research",
+			"description": "Launch Gemini Web's native Deep Research tool using your Google AI Pro web pool, automatically confirm the research plan, wait for the multi-source report, and return (and optionally save) the full Markdown report. Zero Antigravity quota cost.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prompt":      map[string]any{"type": "string", "description": "Research topic or detailed research brief."},
+					"save_to":     map[string]any{"type": "string", "description": "Optional local path to save the full Deep Research Markdown report."},
+					"account":     map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Timeout in seconds (default 720, max 1800)."},
+				},
+				"required": []string{"prompt"},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "gemini_web_analyze_media",
+			"title":       "Analyze Video/Audio/PDF/Images via Gemini Web Native Upload",
+			"description": "Upload local videos (MP4/MOV/WebM), audio (WAV/MP3), PDFs, images, or code archives natively to Gemini Web and return its multimodal analysis without bloating Antigravity context or consuming Antigravity quota.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Local file paths to upload natively (video, audio, PDF, images, archives)."},
+					"prompt":      map[string]any{"type": "string", "description": "Analysis instructions or questions about the uploaded file(s)."},
+					"model":       map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web model override."},
+					"account":     map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
+					"save_to":     map[string]any{"type": "string", "description": "Optional local path to save the analysis Markdown."},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 360)."},
+				},
+				"required": []string{"files", "prompt"},
+			},
+			"_meta": modelAndApp,
+		},
+		{
+			"name":        "gemini_web_image",
+			"title":       "Generate or Edit Image via Gemini Web Native Imagen",
+			"description": "Invoke Gemini Web's native image generation ('制作图片' / 'Create image') using your Google AI Pro web pool, optionally with reference image files, and automatically download the generated high-res image(s) to local disk.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prompt":           map[string]any{"type": "string", "description": "Image generation or editing prompt."},
+					"output_path":      map[string]any{"type": "string", "description": "Destination local file path or directory for saving the generated image(s)."},
+					"reference_images": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local reference image paths to upload for editing/style guidance."},
+					"account":          map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
+					"timeout_sec":      map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 240)."},
+				},
+				"required": []string{"prompt"},
+			},
+			"_meta": modelAndApp,
+		},
 	}
 }
 
@@ -606,4 +677,165 @@ func (s *Server) toolWebAgentRollback(ctx context.Context, rawArgs json.RawMessa
 		fmt.Sprintf("Rolled back Gemini Web patch snapshot %s (restored=%d, deleted=%d)", res.SnapshotID, len(res.Restored), len(res.Deleted)),
 		res,
 	)
+}
+
+func (s *Server) formatNativeWebResult(res *webagent.NativeResult, err error) callToolResult {
+	if err != nil && (res == nil || res.Status != string(webagent.TaskNeedsHuman)) {
+		return toolErr(err.Error())
+	}
+	if res == nil {
+		return toolErr("empty Gemini Web response")
+	}
+	if res.Status == string(webagent.TaskNeedsHuman) {
+		return toolOK(fmt.Sprintf("Gemini Web paused (needs_human): %s", res.Error), res)
+	}
+	var sb strings.Builder
+	acct := res.Account
+	if acct == "" {
+		acct = fmt.Sprintf("u:%d", res.AuthUser)
+	}
+	toolLbl := res.Tool
+	if toolLbl == "" {
+		toolLbl = "ask"
+	}
+	fmt.Fprintf(&sb, "Gemini Web [%s] completed (account=%s, %.1fs)\n", toolLbl, acct, float64(res.DurationMs)/1000.0)
+	if res.FailoverFrom != "" {
+		fmt.Fprintf(&sb, "[Auto-failover] %s -> %s\n", res.FailoverFrom, acct)
+	}
+	if len(res.FilesSent) > 0 {
+		fmt.Fprintf(&sb, "Uploaded: %d file(s)\n", len(res.FilesSent))
+	}
+	if len(res.SavedImages) > 0 {
+		fmt.Fprintf(&sb, "Saved images:\n- %s\n", strings.Join(res.SavedImages, "\n- "))
+	}
+	if res.SavedTo != "" {
+		fmt.Fprintf(&sb, "Saved report: %s\n", res.SavedTo)
+	}
+	if res.Reply != "" {
+		sb.WriteString("\n" + res.Reply)
+	}
+	if res.QuotaNote != "" {
+		fmt.Fprintf(&sb, "\n\n[Web Note] %s", res.QuotaNote)
+	}
+	return toolOK(sb.String(), res)
+}
+
+func (s *Server) toolGeminiWebAsk(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Prompt     string   `json:"prompt"`
+		Files      []string `json:"files"`
+		Tool       string   `json:"tool"`
+		Model      string   `json:"model"`
+		Account    string   `json:"account"`
+		SaveTo     string   `json:"save_to"`
+		OutputPath string   `json:"output_path"`
+		TimeoutSec int      `json:"timeout_sec"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Prompt) == "" {
+		return toolErr("prompt is required")
+	}
+	var timeout time.Duration
+	if args.TimeoutSec > 0 {
+		if args.TimeoutSec > 1800 {
+			args.TimeoutSec = 1800
+		}
+		timeout = time.Duration(args.TimeoutSec) * time.Second
+	}
+	res, err := webagent.RunNative(ctx, s.webStore, webagent.NativeRequest{
+		Prompt:     args.Prompt,
+		Files:      args.Files,
+		Tool:       webagent.NormalizeNativeTool(args.Tool),
+		Model:      args.Model,
+		Account:    args.Account,
+		SaveTo:     args.SaveTo,
+		OutputPath: args.OutputPath,
+		Timeout:    timeout,
+	})
+	return s.formatNativeWebResult(res, err)
+}
+
+func (s *Server) toolGeminiWebDeepResearch(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Prompt     string `json:"prompt"`
+		SaveTo     string `json:"save_to"`
+		Account    string `json:"account"`
+		TimeoutSec int    `json:"timeout_sec"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Prompt) == "" {
+		return toolErr("prompt is required")
+	}
+	timeout := 12 * time.Minute
+	if args.TimeoutSec > 0 {
+		if args.TimeoutSec > 1800 {
+			args.TimeoutSec = 1800
+		}
+		timeout = time.Duration(args.TimeoutSec) * time.Second
+	}
+	res, err := webagent.RunNative(ctx, s.webStore, webagent.NativeRequest{
+		Prompt:  args.Prompt,
+		Tool:    webagent.NativeToolDeepResearch,
+		Account: args.Account,
+		SaveTo:  args.SaveTo,
+		Timeout: timeout,
+	})
+	return s.formatNativeWebResult(res, err)
+}
+
+func (s *Server) toolGeminiWebAnalyzeMedia(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Files      []string `json:"files"`
+		Prompt     string   `json:"prompt"`
+		Model      string   `json:"model"`
+		Account    string   `json:"account"`
+		SaveTo     string   `json:"save_to"`
+		TimeoutSec int      `json:"timeout_sec"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Prompt) == "" || len(args.Files) == 0 {
+		return toolErr("files and prompt are required")
+	}
+	timeout := 6 * time.Minute
+	if args.TimeoutSec > 0 {
+		if args.TimeoutSec > 1800 {
+			args.TimeoutSec = 1800
+		}
+		timeout = time.Duration(args.TimeoutSec) * time.Second
+	}
+	res, err := webagent.RunNative(ctx, s.webStore, webagent.NativeRequest{
+		Prompt:  args.Prompt,
+		Files:   args.Files,
+		Model:   args.Model,
+		Account: args.Account,
+		SaveTo:  args.SaveTo,
+		Timeout: timeout,
+	})
+	return s.formatNativeWebResult(res, err)
+}
+
+func (s *Server) toolGeminiWebImage(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Prompt          string   `json:"prompt"`
+		OutputPath      string   `json:"output_path"`
+		ReferenceImages []string `json:"reference_images"`
+		Account         string   `json:"account"`
+		TimeoutSec      int      `json:"timeout_sec"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Prompt) == "" {
+		return toolErr("prompt is required")
+	}
+	timeout := 4 * time.Minute
+	if args.TimeoutSec > 0 {
+		if args.TimeoutSec > 900 {
+			args.TimeoutSec = 900
+		}
+		timeout = time.Duration(args.TimeoutSec) * time.Second
+	}
+	res, err := webagent.RunNative(ctx, s.webStore, webagent.NativeRequest{
+		Prompt:     args.Prompt,
+		Files:      args.ReferenceImages,
+		Tool:       webagent.NativeToolImage,
+		OutputPath: args.OutputPath,
+		Account:    args.Account,
+		Timeout:    timeout,
+	})
+	return s.formatNativeWebResult(res, err)
 }

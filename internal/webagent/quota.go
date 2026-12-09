@@ -482,22 +482,80 @@ var (
 
 // detectWebSubscriptionPlan distinguishes Google AI subscription tiers
 // (Pro, Ultra, Ultra 5x, Ultra 20x, Free) independently of chat model selection.
+// Standalone badge lines take precedence over body text so promotional upsell copy
+// (e.g. "使用 AI Ultra，用量限额更高" or "Upgrade to Google AI Ultra") never misclassifies Pro accounts.
 func detectWebSubscriptionPlan(text string) string {
-	low := strings.ToLower(text)
-	switch {
-	case ultra20xRe.MatchString(text):
+	// 1. Check standalone badge lines first (highest confidence).
+	if ultra20xRe.MatchString(text) && !isUpsellOnlyMatch(text, ultra20xRe) {
 		return "Google AI Ultra 20x"
-	case ultra5xRe.MatchString(text):
+	}
+	if ultra5xRe.MatchString(text) && !isUpsellOnlyMatch(text, ultra5xRe) {
 		return "Google AI Ultra 5x"
-	case strings.Contains(low, "google ai ultra") || strings.Contains(low, "ai ultra") || strings.Contains(low, "gemini ultra") || ultraWordRe.MatchString(text):
+	}
+	if ultraWordRe.MatchString(text) {
 		return "Google AI Ultra"
-	case strings.Contains(low, "google ai pro") || strings.Contains(low, "ai pro") || strings.Contains(low, "gemini advanced") || strings.Contains(text, "专业版") || proBadgeRe.MatchString(text):
+	}
+	if proBadgeRe.MatchString(text) {
 		return "Google AI Pro"
-	case strings.Contains(low, "free plan") || strings.Contains(text, "免费版"):
+	}
+
+	// 2. Strip promotional upsell lines before falling back to substring matching.
+	filtered := stripUpsellLines(text)
+	low := strings.ToLower(filtered)
+	switch {
+	case ultra20xRe.MatchString(filtered):
+		return "Google AI Ultra 20x"
+	case ultra5xRe.MatchString(filtered):
+		return "Google AI Ultra 5x"
+	case strings.Contains(low, "google ai ultra") || strings.Contains(low, "ai ultra") || strings.Contains(low, "gemini ultra"):
+		return "Google AI Ultra"
+	case strings.Contains(low, "google ai pro") || strings.Contains(low, "ai pro") || strings.Contains(low, "gemini advanced") || strings.Contains(filtered, "专业版"):
+		return "Google AI Pro"
+	case strings.Contains(low, "free plan") || strings.Contains(filtered, "免费版"):
 		return "Free"
 	default:
 		return ""
 	}
+}
+
+func isUpsellLine(line string) bool {
+	low := strings.ToLower(strings.TrimSpace(line))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "upgrade") ||
+		strings.Contains(low, "get google ai") ||
+		strings.Contains(low, "try google ai") ||
+		strings.Contains(low, "unlock higher") ||
+		strings.Contains(line, "升级") ||
+		strings.Contains(line, "使用 AI Ultra") ||
+		strings.Contains(line, "使用 ai ultra") ||
+		strings.Contains(line, "获取更") ||
+		strings.Contains(line, "解锁更")
+}
+
+func isUpsellOnlyMatch(text string, re *regexp.Regexp) bool {
+	matched := false
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if re.MatchString(raw) {
+			matched = true
+			if !isUpsellLine(raw) {
+				return false
+			}
+		}
+	}
+	return matched
+}
+
+func stripUpsellLines(text string) string {
+	var kept []string
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if isUpsellLine(raw) {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // ParseLimitBanner detects Gemini Web rate-limit or model-fallback banners passively from page text.

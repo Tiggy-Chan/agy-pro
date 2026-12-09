@@ -81,6 +81,10 @@ func Start(opts Options) (*Proxy, error) {
 	if opts.Provider == nil {
 		return nil, errors.New("seamless proxy requires a TokenProvider")
 	}
+	// Best-effort background sweep of orphaned temp CA / login dirs (>24h and not in use).
+	if strings.TrimSpace(opts.TempDir) != "" {
+		go vault.CleanupStaleTempDirs(opts.TempDir, 24*time.Hour)
+	}
 	ca, err := NewEphemeralCA()
 	if err != nil {
 		return nil, err

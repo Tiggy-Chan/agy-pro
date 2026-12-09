@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
@@ -581,4 +583,62 @@ func (s *Store) StopOwnedBrowser() bool {
 	terminateOwnedPID(bp.PID)
 	_ = os.Remove(s.BrowserPath())
 	return true
+}
+
+// DefaultBrowserIdleTimeout is how long an agy-pro-owned headless Chrome stays warm before auto-sleeping
+// to reclaim RAM (~1.4 GB). Override with AGY_PRO_WEB_IDLE_MIN (0 disables auto-sleep).
+const DefaultBrowserIdleTimeout = 15 * time.Minute
+
+// BrowserIdleTimeout returns the effective idle sleep duration for owned headless Chrome.
+func BrowserIdleTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("AGY_PRO_WEB_IDLE_MIN"))
+	if raw == "" {
+		return DefaultBrowserIdleTimeout
+	}
+	mins, err := strconv.Atoi(raw)
+	if err != nil {
+		return DefaultBrowserIdleTimeout
+	}
+	if mins <= 0 {
+		return 0
+	}
+	return time.Duration(mins) * time.Minute
+}
+
+// TouchBrowserActivity updates LastActiveAt on web-browser.json so active sessions stay warm.
+func (s *Store) TouchBrowserActivity() {
+	bp := s.LoadOwnedBrowser()
+	if bp == nil {
+		return
+	}
+	bp.LastActiveAt = nowUnix()
+	_ = s.WriteBrowserProcess(bp)
+}
+
+// SweepIdleBrowser stops the owned headless Chrome if it has been idle for at least idleTimeout
+// and no delegated Gemini Web task is currently running. Never stops visible login windows.
+func (s *Store) SweepIdleBrowser(idleTimeout time.Duration) bool {
+	if idleTimeout <= 0 {
+		return false
+	}
+	bp := s.LoadOwnedBrowser()
+	if bp == nil || !bp.Headless {
+		return false
+	}
+	now := nowUnix()
+	last := bp.LastActiveAt
+	if last <= 0 {
+		last = bp.StartedAt
+	}
+	if last <= 0 || now-last < idleTimeout.Seconds() {
+		return false
+	}
+	// Never stop Chrome while a task is actively running (recent <30m).
+	st := s.LoadState()
+	for _, t := range st.Tasks {
+		if t != nil && t.Status == TaskRunning && now-t.UpdatedAt < 1800 {
+			return false
+		}
+	}
+	return s.StopOwnedBrowser()
 }

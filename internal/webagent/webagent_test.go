@@ -677,3 +677,39 @@ func TestCDPMockLiveQuotaProbeAndToolBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("expected round-2 tool result echoed back to Gemini Web, got %d prompts: %q", promptCnt, secondPrompt)
 	}
 }
+
+func TestDetectWebSubscriptionPlanIgnoresUltraUpsell(t *testing.T) {
+	body := "发起新对话\n用量限额\nPRO\n方案的用量限额决定你在一段时间内可享受的 Gemini 用量。\n当前用量\n已使用 5%\n每周限额\n已使用 3%\n使用 AI Ultra，用量限额更高"
+	if got := detectWebSubscriptionPlan(body); got != "Google AI Pro" {
+		t.Fatalf("expected Google AI Pro despite Ultra upsell banner, got %q", got)
+	}
+	ultraBody := "Usage\nGoogle AI Ultra\n5-hour window\n80% remaining"
+	if got := detectWebSubscriptionPlan(ultraBody); got != "Google AI Ultra" {
+		t.Fatalf("expected Google AI Ultra, got %q", got)
+	}
+	ultra20x := "Usage\nGoogle AI Ultra 20x\n5-hour window\n90% remaining"
+	if got := detectWebSubscriptionPlan(ultra20x); got != "Google AI Ultra 20x" {
+		t.Fatalf("expected Google AI Ultra 20x, got %q", got)
+	}
+}
+
+func TestNormalizeNativeToolAndImagePath(t *testing.T) {
+	if got := NormalizeNativeTool("research"); got != NativeToolDeepResearch {
+		t.Fatalf("NormalizeNativeTool(research) = %q", got)
+	}
+	if got := NormalizeNativeTool("制作图片"); got != NativeToolImage {
+		t.Fatalf("NormalizeNativeTool(制作图片) = %q", got)
+	}
+	if got := NormalizeNativeTool("Canvas"); got != NativeToolCanvas {
+		t.Fatalf("NormalizeNativeTool(Canvas) = %q", got)
+	}
+	dir := t.TempDir()
+	p := resolveImageOutputPath(dir, "webn-abcd", 0, 1, ".png")
+	if filepath.Base(p) != "gemini_webn-abcd.png" {
+		t.Fatalf("unexpected image path: %s", p)
+	}
+	p2 := resolveImageOutputPath(filepath.Join(dir, "out.png"), "webn-abcd", 1, 2, ".png")
+	if filepath.Base(p2) != "out_2.png" {
+		t.Fatalf("unexpected multi-image path: %s", p2)
+	}
+}

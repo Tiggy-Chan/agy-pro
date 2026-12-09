@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/sessions"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
+	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
 
 func cmdClean(rest []string) int {
@@ -40,6 +42,9 @@ func cmdClean(rest []string) int {
 
 	if apply {
 		freed, removed := sessions.CleanSafe(rep)
+		tmpRemoved, tmpFreed := vault.CleanupStaleTempDirs(vault.DefaultStateDir(), 2*time.Hour)
+		removed += tmpRemoved
+		freed += tmpFreed
 		if asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")

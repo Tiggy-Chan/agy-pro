@@ -154,6 +154,7 @@ func EnsureCDP(ctx context.Context, store *Store, cdpBaseURL string) (string, bo
 	_, _, dErr := DiscoverCDP(pCtx, base)
 	cancel()
 	if dErr == nil {
+		store.TouchBrowserActivity()
 		return base, false, nil
 	}
 
@@ -454,6 +455,49 @@ func (s *CDPSession) DispatchEnter(ctx context.Context) error {
 	return nil
 }
 
+// SetFileInputFiles uploads local files directly to a matching <input type="file"> element via CDP
+// DOM.setFileInputFiles without triggering any OS file picker dialog.
+func (s *CDPSession) SetFileInputFiles(ctx context.Context, cssSelector string, absPaths []string) error {
+	if len(absPaths) == 0 {
+		return nil
+	}
+	_, _ = s.Call(ctx, "DOM.enable", nil)
+	docRaw, err := s.Call(ctx, "DOM.getDocument", map[string]any{"depth": 1, "pierce": true})
+	if err != nil {
+		return fmt.Errorf("DOM.getDocument: %w", err)
+	}
+	var doc struct {
+		Root struct {
+			NodeID int `json:"nodeId"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(docRaw, &doc); err != nil || doc.Root.NodeID == 0 {
+		return errors.New("DOM.getDocument returned empty root node")
+	}
+
+	qRaw, err := s.Call(ctx, "DOM.querySelector", map[string]any{
+		"nodeId":   doc.Root.NodeID,
+		"selector": cssSelector,
+	})
+	if err != nil {
+		return fmt.Errorf("DOM.querySelector(%s): %w", cssSelector, err)
+	}
+	var qRes struct {
+		NodeID int `json:"nodeId"`
+	}
+	if err := json.Unmarshal(qRaw, &qRes); err != nil || qRes.NodeID == 0 {
+		return fmt.Errorf("file input %q not found in DOM", cssSelector)
+	}
+
+	if _, err := s.Call(ctx, "DOM.setFileInputFiles", map[string]any{
+		"nodeId": qRes.NodeID,
+		"files":  absPaths,
+	}); err != nil {
+		return fmt.Errorf("DOM.setFileInputFiles: %w", err)
+	}
+	return nil
+}
+
 // FindBrowserBinary locates a Chromium-family browser supporting CDP on macOS, Linux, or Windows.
 func FindBrowserBinary() string {
 	if ov := strings.TrimSpace(os.Getenv("AGY_PRO_CHROME")); ov != "" {
@@ -573,13 +617,15 @@ func LaunchBrowser(store *Store, opts BrowserLaunchOptions) (binPath string, pid
 	pid = cmd.Process.Pid
 	_ = cmd.Process.Release()
 
+	now := nowUnix()
 	_ = store.WriteBrowserProcess(&BrowserProcessInfo{
-		PID:       pid,
-		CDPURL:    cdpURL,
-		Headless:  opts.Headless,
-		Profile:   profileDir,
-		Binary:    bin,
-		StartedAt: nowUnix(),
+		PID:          pid,
+		CDPURL:       cdpURL,
+		Headless:     opts.Headless,
+		Profile:      profileDir,
+		Binary:       bin,
+		StartedAt:    now,
+		LastActiveAt: now,
 	})
 
 	deadline := time.Now().Add(10 * time.Second)

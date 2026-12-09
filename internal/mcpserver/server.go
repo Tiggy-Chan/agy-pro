@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/colab"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
@@ -95,6 +96,24 @@ type callToolResult struct {
 // Decouples stdin scanning so ctx cancellation exits promptly, honors notifications/cancelled,
 // rejects JSON-RPC id:null with -32600, and serializes stdout writes safely.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
+	// Periodically auto-sleep idle agy-pro-owned headless Chrome (default 15m) to reclaim RAM.
+	if idle := webagent.BrowserIdleTimeout(); idle > 0 && s.webStore != nil {
+		sweepCtx, stopSweep := context.WithCancel(ctx)
+		defer stopSweep()
+		go func() {
+			tk := time.NewTicker(3 * time.Minute)
+			defer tk.Stop()
+			for {
+				select {
+				case <-sweepCtx.Done():
+					return
+				case <-tk.C:
+					s.webStore.SweepIdleBrowser(idle)
+				}
+			}
+		}()
+	}
+
 	lines := make(chan string, 16)
 	scanErrCh := make(chan error, 1)
 	go func() {

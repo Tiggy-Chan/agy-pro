@@ -196,3 +196,29 @@ func TestHandlePreInvocationUnmanagedFallback(t *testing.T) {
 		t.Fatalf("expected unmanaged fallback to persist u2@example.com, got %q", got)
 	}
 }
+
+func TestReadLatestContextTokensAndHighContextWarning(t *testing.T) {
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"hi"}`,
+		`{"type":"PLANNER_RESPONSE","input_tokens":12000,"cache_read_tokens":40000}`,
+		`{"type":"PLANNER_RESPONSE","input_tokens":15000,"cache_read_tokens":260000}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(trPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadLatestContextTokens(trPath); got != 275000 {
+		t.Fatalf("expected 275000, got %d", got)
+	}
+	v := seedVaultAccounts(t, "a1@example.com", "a2@example.com")
+	res := nextResult{live: true, oldEmail: "a1@example.com", newEmail: "a2@example.com", ctxTokens: 275000}
+	plain := formatNextPlain(v, res)
+	if !strings.Contains(plain, "275k") {
+		t.Fatalf("expected high-context warning with 275k in plain output, got: %s", plain)
+	}
+	lowRes := nextResult{live: true, oldEmail: "a1@example.com", newEmail: "a2@example.com", ctxTokens: 80000}
+	lowPlain := formatNextPlain(v, lowRes)
+	if strings.Contains(lowPlain, "80k") {
+		t.Fatalf("did not expect warning below 200k, got: %s", lowPlain)
+	}
+}

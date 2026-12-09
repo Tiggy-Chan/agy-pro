@@ -719,12 +719,25 @@ func submitGeminiPrompt(ctx context.Context, sess *CDPSession, prompt string) er
 		if (el.tagName === "TEXTAREA") {
 			el.value = "";
 		} else {
-			el.innerHTML = "";
+			try {
+				const sel = window.getSelection();
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				sel.removeAllRanges();
+				sel.addRange(range);
+				document.execCommand("delete", false, null);
+			} catch (_) {}
+			if ((el.textContent || "").trim() !== "") {
+				el.textContent = "";
+			}
 		}
 		return true;
 	})()`
 	var focused bool
-	if err := sess.EvalJSON(ctx, jsFocus, &focused); err != nil || !focused {
+	if err := sess.EvalJSON(ctx, jsFocus, &focused); err != nil {
+		return fmt.Errorf("focus prompt editor: %w", err)
+	}
+	if !focused {
 		return errors.New("prompt editor element not found")
 	}
 	if err := sess.InsertText(ctx, prompt); err != nil {

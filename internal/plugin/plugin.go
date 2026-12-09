@@ -466,13 +466,13 @@ func renderPluginRuleMD(policy string) string {
 	var triggerLine string
 	switch norm {
 	case webagent.PolicyAggressive:
-		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Pro web subscription usage. Proactively offload heavy repo reconnaissance, multi-file analysis, unit tests, docs, code reviews, and self-contained feature work via `agy-pro-web-agent` (`web_agent_run`, preferring `wait: false` background tasks for multi-step work). Keep only trivial 1–2 file quick edits, tightly coupled architecture refactors requiring XHigh reasoning, and secret-bearing operations on native Antigravity."
+		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Web Pro subscription usage. Prefer the zero-overhead Native Capability Bridge tools (`gemini_web_deep_research`, `gemini_web_analyze_media`, `gemini_web_image`, `gemini_web_ask` with native `files[]` uploads) for external research, video/audio/PDF analysis, image generation, and single-shot cold reviews/log summaries; use `web_agent_run` only when multi-step workspace edits are explicitly desired."
 	case webagent.PolicyQuotaGuard:
-		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for normal work. Activate `agy-pro-web-agent` (`web_agent_run`) only when the user explicitly requests Gemini Web OR when native Antigravity pool quota is low (<20% remaining / cooling across accounts)."
+		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for normal coding. Use Gemini Web Native Capability tools (`gemini_web_deep_research`, `gemini_web_analyze_media`, `gemini_web_image`, `gemini_web_ask`) when the user requests Gemini Web, needs Deep Research / video / large PDF analysis, or when native Antigravity pool quota is low (<20% remaining / cooling)."
 	case webagent.PolicyManual:
-		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `web_agent_run` when the user explicitly asks to use Gemini Web / web quota."
+		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `gemini_web_*` / `web_agent_run` when the user explicitly asks to use Gemini Web or its native tools (Deep Research, media analysis, Imagen)."
 	default:
-		triggerLine = "**Active Web Delegation Policy: `balanced`** — Proactively offload high-token, well-bounded tasks to Gemini Web Pro via `agy-pro-web-agent` (`web_agent_run`) when the web pool is signed in and ready: (a) broad read-only codebase exploration, log/doc summarization, or code review (`read_only: true`); (b) standalone unit-test or documentation generation; (c) whenever native Antigravity quota is low (<20% remaining or cooling) or the user asks to save Antigravity quota. Keep small 1–2 file edits, quick Q&A, tightly coupled refactors needing XHigh reasoning, and secret-bearing work on native Antigravity."
+		triggerLine = "**Active Web Delegation Policy: `balanced`** — Combine native Antigravity (fast local file edits, git/build/SSH loops, 95% prompt cache) with **Gemini Web Native Capabilities** via `agy-pro-web-agent` (zero Antigravity quota cost) whenever the web pool is signed in and ready: (a) external multi-source research → `gemini_web_deep_research`; (b) local video/audio/large PDF/image analysis → `gemini_web_analyze_media`; (c) native image generation/editing → `gemini_web_image`; (d) single-shot cold code review, diff second-opinion, or large log summary → `gemini_web_ask` with local `files[]` uploaded natively. Keep interactive multi-file edits, real-device debugging, and secret-bearing work on native Antigravity."
 	}
 
 	return `# agy-pro Colab Cost & Gemini Web Routing Guard
@@ -538,50 +538,30 @@ Use the bundled ` + "`agy-pro`" + ` MCP tools directly — no Python or separate
 const pluginWebAgentSkillMD = `---
 name: agy-pro-web-agent
 description: >-
-  Route high-token coding, codebase exploration, review, test writing, and
-  documentation tasks to Gemini Web Pro (consuming your Google AI Pro web
-  subscription pool) and monitor real-time 5h/weekly web quotas via agy-pro MCP
-  tools. Use when offloading heavy read-only exploration, standalone tests/docs/reviews,
-  when Antigravity native quota is low, or when the user asks to use Gemini Web,
-  check web quota, switch delegation policy, or roll back a web-agent patch.
+  Invoke Gemini Web Pro's native capabilities (Deep Research, video/audio/PDF
+  multimodal analysis, Imagen image generation, Canvas, and single-shot cold
+  code reviews with native file uploads) using your Google AI Pro web pool with
+  zero Antigravity quota cost, plus monitor 5h/weekly web quotas via agy-pro MCP.
 ---
 
-# agy-pro Gemini Web Pro Routing & Subagent Playbook
+# agy-pro Gemini Web Native Capability Bridge
 
-Use this playbook to combine **native Antigravity** (fast parallel tools, XHigh reasoning, tight IDE feedback) with your **Gemini Web Pro multi-account pool** (separate 5h + weekly compute allowance, zero Antigravity token drain).
+Combine **native Antigravity** (fast local edits, git/build/SSH loops, 95% prompt cache) with **Gemini Web's native capabilities** (separate Google AI Pro 5h + weekly quota, zero Antigravity token drain).
 
-## 1. Decision Matrix — When to Delegate vs Keep Native
+## 1. Decision Matrix — Native Gemini Web Capabilities vs Local Antigravity
 
-| Task Type | Route To | Recommended Options |
+| Need | Preferred MCP Tool | Why |
 | :--- | :--- | :--- |
-| Broad repo reconnaissance, architecture summary, large log/doc reading | **Gemini Web Pro** | ` + "`read_only: true`" + `, ` + "`model: \"pro\"`" + ` |
-| Standalone code review, bug/security audit, diff summary | **Gemini Web Pro** | ` + "`read_only: true`" + `, ` + "`model: \"thinking\"`" + ` or ` + "`\"pro\"`" + ` |
-| Self-contained unit tests, README/docs, boilerplate or isolated module edits | **Gemini Web Pro** | ` + "`wait: false`" + ` (background) or ` + "`wait: true`" + `, then verify locally |
-| Native Antigravity pool low (` + "`<20%`" + ` / cooling) on medium-to-large tasks | **Gemini Web Pro** | ` + "`mode: \"auto\"`" + ` (auto-picks highest-quota web Pro account) |
-| Small 1–2 file quick edits, simple Q&A, one-liner commands | **Stay Native** | Native tools finish in <2s; web round-trip adds overhead |
-| Tightly coupled multi-module refactors needing XHigh reasoning or Swarm/MCP chaining | **Stay Native** | Native Antigravity preserves full thought signatures & auto-compact |
-| Tasks touching ` + "`.env`" + `, credentials, API keys, private keys, or unredacted secrets | **Stay Native** | Never send secrets through browser web sessions |
+| Multi-source external / open-source research | ` + "`gemini_web_deep_research`" + ` | Uses Gemini Web's native Deep Research, auto-confirms plan, saves full Markdown report |
+| Analyze local MP4/MOV video, WAV/MP3 audio, large PDFs, or images | ` + "`gemini_web_analyze_media`" + ` | Uploads files natively via CDP without bloating Antigravity context |
+| Generate or edit diagrams / illustrations / report figures | ` + "`gemini_web_image`" + ` | Invokes native Imagen ('制作图片'/'Create image') and downloads PNGs locally |
+| Cold second-opinion Code Review, diff audit, or large log summary | ` + "`gemini_web_ask`" + ` (` + "`files: [...]`" + `) | Packs diff/logs as native upload, 1-shot reply, zero Tool-Bridge fragility |
+| Interactive multi-file edits / SSH / hardware debug / secrets | **Stay Native Antigravity** | Never send secrets to browser sessions; keep tight edit-build-test loops local |
 
-## 2. Pre-Flight Check & Graceful Fallback
+## 2. Pre-Flight Check & Silent Fallback
 
-1. Call ` + "`get_web_status`" + ` (with ` + "`auto_refresh: true`" + `) to inspect:
-   - ` + "`cdp.has_profile`" + ` / ` + "`cdp.connected`" + ` (after one-time ` + "`agy-pro web login`" + `, headless Chrome runs silently with zero window popup).
-   - ` + "`pool_summary.ready_accounts`" + ` and per-account 5h / weekly remaining %.
-2. **Silent fallback on auto-delegation**: If the user did *not* explicitly ask for Gemini Web and the web pool is not signed in or has ` + "`ready_accounts == 0`" + `, silently perform the task on native Antigravity instead of blocking or nagging.
-3. If the user *explicitly* asked for Gemini Web and is not signed in, call ` + "`web_browser_login`" + ` (or ` + "`add_account: true`" + ` to add extra Gemini Pro accounts).
-
-## 3. Delegation & Verification SOP
-
-1. **Write a crisp, bounded brief** for ` + "`web_agent_run`" + `:
-   - Specify exact ` + "`workspace`" + `, scope (target files/dirs), constraints, and required checks.
-   - Leave ` + "`account`" + ` empty so ` + "`agy-pro`" + ` automatically selects the best available Pro account and fails over automatically if a web rate-limit banner appears.
-   - Use ` + "`mode: \"auto\"`" + ` (zero-dependency Tool-Bridge works immediately on standard ` + "`gemini.google.com/app`" + ` with no ` + "`cloudflared`" + `; upgrades automatically to Streamable HTTP DevMode if ` + "`agy-pro web serve -d`" + ` is running).
-   - For heavy tasks where you have other work to do, pass ` + "`wait: false`" + ` and check completion later via ` + "`web_agent_status`" + `.
-2. **Always verify writes locally**:
-   - After any write task completes, inspect ` + "`git diff`" + ` and run targeted build/tests natively before reporting success.
-   - If the web agent produced an undesirable edit, call ` + "`web_agent_rollback`" + ` to atomically revert the last ` + "`safe_patch`" + ` snapshot.
-3. **Human-in-the-loop**:
-   - If ` + "`status == \"needs_human\"`" + `, inform the user clearly (sign-in/CAPTCHA required in Chrome) and stop—never attempt to bypass authentication or verification gates.
-4. **Policy tuning**:
-   - Users can adjust automatic delegation aggressiveness anytime via ` + "`web_set_account`" + ` (` + "`policy`" + `: ` + "`balanced`" + ` | ` + "`aggressive`" + ` | ` + "`quota-guard`" + ` | ` + "`manual`" + `) or ` + "`agy-pro web policy <mode>`" + `.
+1. Call ` + "`get_web_status`" + ` (with ` + "`auto_refresh: true`" + `) to confirm ` + "`cdp.has_profile`" + ` and ` + "`pool_summary.ready_accounts > 0`" + `.
+2. **Silent fallback**: If the user did not explicitly ask for Gemini Web and no web account is ready, silently complete the task on native Antigravity.
+3. **Human-in-the-loop**: If a call returns ` + "`needs_human`" + `, report it clearly (ask user to sign in via ` + "`agy-pro web login`" + `) and never attempt to bypass verification gates.
+4. **Idle RAM savings**: Headless Chrome auto-sleeps after 15 minutes of inactivity (` + "`AGY_PRO_WEB_IDLE_MIN`" + `) and wakes automatically on the next web tool call.
 `

@@ -302,6 +302,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return s.toolSetWebWorkspace(ctx, rawArgs), false
 	case "web_agent_rollback":
 		return s.toolWebAgentRollback(ctx, rawArgs), false
+	case "gemini_web_ask":
+		return s.toolGeminiWebAsk(ctx, rawArgs), false
+	case "gemini_web_deep_research":
+		return s.toolGeminiWebDeepResearch(ctx, rawArgs), false
+	case "gemini_web_analyze_media":
+		return s.toolGeminiWebAnalyzeMedia(ctx, rawArgs), false
+	case "gemini_web_image":
+		return s.toolGeminiWebImage(ctx, rawArgs), false
 	default:
 		return callToolResult{}, true
 	}

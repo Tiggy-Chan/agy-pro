@@ -62,12 +62,13 @@ func (g *GatewayInfo) PublicCopy(maskSecret bool) *GatewayInfo {
 // BrowserProcessInfo tracks a Chrome/Chromium process spawned directly by agy-pro
 // so we only ever manage/restart PIDs that we own (never touching the user's main browser).
 type BrowserProcessInfo struct {
-	PID       int     `json:"pid"`
-	CDPURL    string  `json:"cdp_url"`
-	Headless  bool    `json:"headless"`
-	Profile   string  `json:"profile"`
-	Binary    string  `json:"binary,omitempty"`
-	StartedAt float64 `json:"started_at"`
+	PID          int     `json:"pid"`
+	CDPURL       string  `json:"cdp_url"`
+	Headless     bool    `json:"headless"`
+	Profile      string  `json:"profile"`
+	Binary       string  `json:"binary,omitempty"`
+	StartedAt    float64 `json:"started_at"`
+	LastActiveAt float64 `json:"last_active_at,omitempty"`
 }
 
 // AuditEntry captures one sandboxed tool invocation executed by the Web AI gateway.
