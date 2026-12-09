@@ -35,11 +35,11 @@ func toolDefinitions() []map[string]any {
 		},
 	}
 
-	return []map[string]any{
+	base := []map[string]any{
 		{
 			"name":        "open_dashboard",
 			"title":       "agy-pro Workbench",
-			"description": "Open the interactive agy-pro Workbench (dual-pool Gemini & Claude quota status, Desktop 429 hot-swap & routing strategy, cross-surface session search & safe idle handoff, Google Colab GPU monitor & runner, and unified Desktop+CLI token usage with equivalent API USD value).",
+			"description": "Open the interactive agy-pro Workbench (dual-pool Gemini & Claude quota status, Desktop 429 hot-swap & routing strategy, cross-surface session search & safe idle handoff, Google Colab GPU monitor & runner, unified Desktop+CLI token usage, and Gemini Web Pro AI bridge & live web quota).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			"_meta":       paneMeta,
 		},
@@ -232,6 +232,7 @@ func toolDefinitions() []map[string]any {
 			"_meta": modelAndApp,
 		},
 	}
+	return append(base, webToolDefinitions(modelAndApp)...)
 }
 
 func toolErr(msg string) callToolResult {
@@ -278,6 +279,26 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return s.toolColabUploadFile(ctx, rawArgs), false
 	case "colab_download_file":
 		return s.toolColabDownloadFile(ctx, rawArgs), false
+	case "get_web_status":
+		return s.toolGetWebStatus(ctx, rawArgs), false
+	case "get_web_quota":
+		return s.toolGetWebQuota(ctx, rawArgs), false
+	case "web_agent_run":
+		return s.toolWebAgentRun(ctx, rawArgs), false
+	case "web_agent_status":
+		return s.toolWebAgentStatus(rawArgs), false
+	case "web_agent_cancel":
+		return s.toolWebAgentCancel(rawArgs), false
+	case "web_browser_login":
+		return s.toolWebBrowserLogin(rawArgs), false
+	case "web_set_account":
+		return s.toolWebSetAccount(rawArgs), false
+	case "web_gateway_control":
+		return s.toolWebGatewayControl(ctx, rawArgs), false
+	case "set_web_workspace":
+		return s.toolSetWebWorkspace(ctx, rawArgs), false
+	case "web_agent_rollback":
+		return s.toolWebAgentRollback(ctx, rawArgs), false
 	default:
 		return callToolResult{}, true
 	}
@@ -706,13 +727,15 @@ func (s *Server) toolOpenDashboard(ctx context.Context) callToolResult {
 	colabText, colabData := s.collectColabSnapshot(ctx, false, false)
 	usageText, usageData := s.collectUsageSnapshot("7d", "all", false)
 	_, sessData := s.collectSessionsSnapshot("", "all", 20)
+	webText, webData := s.collectWebSnapshot(ctx, false, false, false)
 	return toolOK(
-		poolText+"\n\n"+colabText+"\n\n"+usageText,
+		poolText+"\n\n"+colabText+"\n\n"+usageText+"\n\n"+webText,
 		map[string]any{
 			"pool":     poolData,
 			"colab":    colabData,
 			"usage":    usageData,
 			"sessions": sessData,
+			"web":      webData,
 		},
 	)
 }

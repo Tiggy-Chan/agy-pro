@@ -54,6 +54,7 @@ type VaultTokenProvider struct {
 	cachedTokens    map[string]cachedTok
 	lastRefreshAt   map[string]time.Time
 	refreshInFlight map[string]chan struct{}
+	prewarmWg       sync.WaitGroup
 }
 
 type cachedTok struct {
@@ -97,7 +98,9 @@ func (p *VaultTokenProvider) prewarmNextStandbyAsync(curEmail string) {
 	if !p.autoSwitch {
 		return
 	}
+	p.prewarmWg.Add(1)
 	go func() {
+		defer p.prewarmWg.Done()
 		now := float64(time.Now().UnixNano()) / 1e9
 		st := p.vault.LoadState()
 		quotas := quota.Effective(st, now)
@@ -122,6 +125,10 @@ func (p *VaultTokenProvider) prewarmNextStandbyAsync(curEmail string) {
 		}
 		_, _ = p.ensureFreshToken(acct, true)
 	}()
+}
+
+func (p *VaultTokenProvider) waitPrewarm() {
+	p.prewarmWg.Wait()
 }
 
 func (p *VaultTokenProvider) MaxAttempts() int {

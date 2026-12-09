@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tiggy-Chan/agy-pro/internal/colab"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"github.com/Tiggy-Chan/agy-pro/internal/webagent"
 )
 
 //go:embed ui/dashboard.html
@@ -32,6 +33,8 @@ type Server struct {
 	colabClient *colab.Client
 	colabStore  *colab.Store
 	colabTokens *colab.VaultTokenProvider
+	webStore    *webagent.Store
+	webOrch     *webagent.Orchestrator
 
 	writeMu   sync.Mutex
 	cancelMu  sync.Mutex
@@ -45,12 +48,15 @@ func New(v *vault.Vault, agyBin string) *Server {
 	if agyBin == "" {
 		agyBin = vault.FindAgyBinary()
 	}
+	webStore := webagent.NewStore(v.StateDir)
 	return &Server{
 		vault:       v,
 		agyBin:      agyBin,
 		colabClient: colab.NewClient(),
 		colabStore:  colab.NewStore(v.StateDir),
 		colabTokens: colab.NewVaultTokenProvider(v, agyBin),
+		webStore:    webStore,
+		webOrch:     webagent.NewOrchestrator(webStore),
 		inFlight:    map[string]context.CancelFunc{},
 	}
 }

@@ -46,6 +46,7 @@ func TestPluginInstallInspectUninstall(t *testing.T) {
 		"assets/logo.svg",
 		"rules/AGENTS.md",
 		"skills/agy-pro-colab/SKILL.md",
+		"skills/agy-pro-web-agent/SKILL.md",
 		"sidecars/colab-guard/sidecar.json",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
@@ -82,5 +83,34 @@ func TestPluginInstallInspectUninstall(t *testing.T) {
 	}
 	if InspectStatus(dir).Installed {
 		t.Fatalf("expected plugin uninstalled")
+	}
+}
+
+func TestPluginWebDelegationPolicyRulesAndSync(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "agy-pro")
+	res, err := Install(InstallOptions{
+		Dir:        dir,
+		BinaryPath: "/usr/local/bin/agy-pro",
+		WebPolicy:  "balanced",
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if res.WebPolicy != "balanced" || InspectStatus(dir).WebPolicy != "balanced" {
+		t.Fatalf("expected balanced web policy, got res=%q st=%q", res.WebPolicy, InspectStatus(dir).WebPolicy)
+	}
+	skillRaw, err := os.ReadFile(filepath.Join(dir, "skills", "agy-pro-web-agent", "SKILL.md"))
+	if err != nil || !strings.Contains(string(skillRaw), "Decision Matrix") || !strings.Contains(string(skillRaw), "Stay Native") {
+		t.Fatalf("expected decision matrix in agy-pro-web-agent SKILL.md: err=%v", err)
+	}
+
+	for _, pol := range []string{"aggressive", "quota-guard", "manual", "balanced"} {
+		synced, err := SyncWebPolicyRule(dir, pol)
+		if err != nil || !synced {
+			t.Fatalf("SyncWebPolicyRule(%s): synced=%v err=%v", pol, synced, err)
+		}
+		if got := InspectStatus(dir).WebPolicy; got != pol {
+			t.Fatalf("expected InspectStatus WebPolicy=%q, got %q", pol, got)
+		}
 	}
 }

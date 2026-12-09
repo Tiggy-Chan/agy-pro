@@ -77,7 +77,20 @@
   .btn.danger { background: var(--danger-soft); border-color: rgba(248,113,113,.5); color: var(--danger); }
   .btn:disabled { opacity: .5; cursor: default; }
   .row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  select, input { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  select, input, textarea { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 12px; }
+  select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input:user-invalid, textarea:user-invalid { border-color: var(--danger); }
+  textarea { width: 100%; min-height: 62px; resize: vertical; }
+  progress.quota-meter { appearance: none; border: 0 solid; overflow: clip; width: 100%; height: 8px; border-radius: 999px; background: var(--surface2); --meter-fill: var(--good); }
+  progress.quota-meter.mid { --meter-fill: var(--amber); }
+  progress.quota-meter.low { --meter-fill: var(--danger); }
+  progress.quota-meter::-webkit-progress-bar { background: transparent; }
+  progress.quota-meter::-webkit-progress-value { background: var(--meter-fill); border-radius: 999px; transition: inline-size 0.25s; }
+  progress.quota-meter::-moz-progress-bar { background: var(--meter-fill); border-radius: 999px; transition: inline-size 0.25s; }
+  .field-col { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .field-col label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .check-lbl { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); cursor: pointer; }
+  .mono-url { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--accent); word-break: break-all; }
   .search-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
   .search-form input[type="search"] { flex: 1 1 180px; min-width: 140px; }
   .snippet { color: var(--muted); font-size: 11px; margin-top: 2px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -108,6 +121,7 @@
     <button type="button" class="tab" role="tab" id="tab-btn-sessions" aria-selected="false" data-tab="sessions">Sessions &amp; Handoff</button>
     <button type="button" class="tab" role="tab" id="tab-btn-colab" aria-selected="false" data-tab="colab">Colab GPU <span id="colabBadge"></span></button>
     <button type="button" class="tab" role="tab" id="tab-btn-usage" aria-selected="false" data-tab="usage">Token Usage</button>
+    <button type="button" class="tab" role="tab" id="tab-btn-web" aria-selected="false" data-tab="web">Web AI <span id="webBadge"></span></button>
   </div>
 
   <!-- TAB 1: DUAL-POOL ACCOUNT POOL -->
@@ -237,13 +251,117 @@
     </div>
   </section>
 
+  <!-- TAB 5: GEMINI WEB PRO MULTI-ACCOUNT POOL & SUBAGENT -->
+  <section id="tab-web" role="tabpanel" aria-labelledby="tab-btn-web" hidden>
+    <div id="webLimitBanner" class="banner" hidden>
+      <span id="webLimitText"></span>
+    </div>
+    <div class="kpis" id="webKpis"></div>
+
+    <div class="card">
+      <div class="row-actions" style="justify-content:space-between; margin-bottom:8px;">
+        <strong>Gemini Web Multi-Account Pool (/u/0..N)</strong>
+        <div class="row-actions">
+          <label for="webPolicySel" class="sr-only">Auto-delegation policy</label>
+          <select id="webPolicySel" name="policy" title="When Antigravity auto-delegates tasks to Gemini Web Pro">
+            <option value="balanced">Policy: balanced</option>
+            <option value="aggressive">Policy: aggressive</option>
+            <option value="quota-guard">Policy: quota-guard</option>
+            <option value="manual">Policy: manual</option>
+          </select>
+          <button type="button" class="btn" id="btnWebStrategy" title="Toggle web account routing strategy">Strategy: balanced</button>
+          <button type="button" class="btn" id="btnWebLogin">+ Sign In</button>
+          <button type="button" class="btn" id="btnWebAddAcct">+ Add Account</button>
+          <button type="button" class="btn primary" id="btnWebProbeQuota">↻ Probe All</button>
+        </div>
+      </div>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Gemini Web multi-account quota pool">
+        <table>
+          <thead><tr><th>Account</th><th>Plan</th><th>5-Hour Window</th><th>Weekly Limit</th><th>Status</th><th class="num">Action</th></tr></thead>
+          <tbody id="webAccountsBody"><tr><td colspan="6" class="muted">Loading Gemini Web pool…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row-actions" style="justify-content:space-between; margin-bottom:8px;">
+        <strong>Bridge &amp; Optional DevMode Daemon</strong>
+        <div class="row-actions">
+          <button type="button" class="btn" id="btnWebGwToggle">Start Daemon</button>
+          <button type="button" class="btn danger" id="btnWebRollback" title="Atomically undo last Gemini Web safe_patch">↶ Rollback Last</button>
+        </div>
+      </div>
+      <div id="webEndpointBox" style="font-size:12px; margin-bottom:10px;"></div>
+      <form id="webWsForm" class="search-form" aria-labelledby="webWsHeading" style="margin-bottom:0;">
+        <label id="webWsHeading" for="webWsInput" class="sr-only">Hot-swap Web Gateway workspace directory</label>
+        <input id="webWsInput" name="workspace" type="text" placeholder="Hot-swap gateway workspace path (zero-restart)…" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required />
+        <button type="submit" class="btn" id="btnWebWsSwitch">Set Workspace</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3 id="webDelegateHeading" style="margin:0 0 8px; font-size:13px;">Delegate Task to Gemini Web Pro</h3>
+      <form id="webDelegateForm" aria-labelledby="webDelegateHeading">
+        <div class="field-col">
+          <label for="webPromptInput">Task Brief</label>
+          <textarea id="webPromptInput" name="prompt" placeholder="Ask Gemini Web Pro to inspect, implement, review, or test code using your web subscription pool…" required></textarea>
+        </div>
+        <div class="row-actions" style="justify-content:space-between;">
+          <div class="row-actions">
+            <label for="webAcctSel" class="sr-only">Target web account</label>
+            <select id="webAcctSel" name="account">
+              <option value="">Account: Auto (Best Quota)</option>
+            </select>
+            <label for="webModeSel" class="sr-only">Delegation mode</label>
+            <select id="webModeSel" name="mode">
+              <option value="auto">Mode: Auto (Zero-Dep Bridge)</option>
+              <option value="bridge">Mode: Tool-Bridge</option>
+              <option value="devmode">Mode: DevMode MCP</option>
+              <option value="chat">Mode: Single-Turn Chat</option>
+            </select>
+            <label for="webModelSel" class="sr-only">Gemini Web chat mode</label>
+            <select id="webModelSel" name="model">
+              <option value="">Model: Browser Default</option>
+              <option value="pro">Model: Pro</option>
+              <option value="thinking">Model: Thinking</option>
+              <option value="fast">Model: Fast</option>
+            </select>
+            <label class="check-lbl"><input type="checkbox" id="webReadOnlyChk" name="read_only" /> Read-only</label>
+            <label class="check-lbl"><input type="checkbox" id="webAsyncChk" name="async" checked /> Background</label>
+          </div>
+          <button type="submit" class="btn primary" id="btnWebDispatch">✦ Run on Gemini Web</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <strong style="display:block; margin-bottom:6px;">Delegated Web Tasks</strong>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Delegated Gemini Web tasks">
+        <table>
+          <thead><tr><th>Task</th><th>Account / Mode</th><th>Status</th><th class="num">Tools</th><th class="num">Action</th></tr></thead>
+          <tbody id="webTasksBody"><tr><td colspan="5" class="muted">No Gemini Web tasks yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong style="display:block; margin-bottom:6px;">Recent Sandboxed Tool Audit</strong>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Recent sandboxed Web AI tool calls">
+        <table>
+          <thead><tr><th>Tool</th><th>Source</th><th>Summary</th><th class="num">Duration</th></tr></thead>
+          <tbody id="webAuditBody"><tr><td colspan="4" class="muted">No tool calls recorded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function() {
   let reqSeq = 1;
   const pending = new Map();
-  let state = { tab: "pool", usageRange: "7d", usageSource: "all", sessQuery: "", sessSurface: "all", pool: null, colab: null, usage: null, sessions: null };
+  let state = { tab: "pool", usageRange: "7d", usageSource: "all", sessQuery: "", sessSurface: "all", pool: null, colab: null, usage: null, sessions: null, web: null };
 
   function toast(msg) {
     const el = document.getElementById("toast");
@@ -265,7 +383,7 @@
   }
 
   function callTool(name, args) {
-    const ms = (name === "create_colab_runtime" || name === "run_colab_code") ? 240000 : 60000;
+    const ms = (name === "create_colab_runtime" || name === "run_colab_code" || name === "web_agent_run") ? 300000 : 60000;
     return rpc("tools/call", { name, arguments: args || {} }, ms).then(res => {
       if (res && res.isError) {
         const msg = (res.content && res.content[0] && res.content[0].text) || "Tool failed";
@@ -337,6 +455,7 @@
     if (d.sessions) { state.sessions = d.sessions; renderSessions(); }
     if (d.colab) { state.colab = d.colab; renderColab(); }
     if (d.usage) { state.usage = d.usage; renderUsage(); }
+    if (d.web) { state.web = d.web; renderWeb(); }
   }
 
   function renderPool() {
@@ -501,6 +620,138 @@
     `).join("");
   }
 
+  function renderWeb() {
+    const d = state.web; if (!d) return;
+    const sum = d.pool_summary || {};
+    const accts = d.accounts || [];
+    const gw = d.gateway || {};
+    const cdp = d.cdp || {};
+    const tasks = d.tasks || [];
+    const audit = d.audit || [];
+    const strat = d.strategy || "balanced";
+    const policy = d.policy || "balanced";
+
+    const polSel = document.getElementById("webPolicySel");
+    if (polSel && polSel.value !== policy) polSel.value = policy;
+    const stratBtn = document.getElementById("btnWebStrategy");
+    if (stratBtn) {
+      stratBtn.textContent = "Strategy: " + strat;
+      stratBtn.dataset.strategy = strat;
+    }
+    const gwBtn = document.getElementById("btnWebGwToggle");
+    if (gwBtn) {
+      gwBtn.textContent = gw.running ? "Stop Daemon" : "Start Daemon";
+      gwBtn.dataset.action = gw.running ? "stop" : "start";
+      gwBtn.classList.toggle("danger", !!gw.running);
+    }
+
+    const runningCnt = tasks.filter(t => t.status === "running" || t.status === "queued").length;
+    document.getElementById("webBadge").innerHTML = runningCnt > 0
+      ? `<span class="pill accent">●${runningCnt}</span>`
+      : (sum.total_accounts > 0 ? `<span class="pill ${sum.ready_accounts > 0 ? "good" : "warn"}">${sum.ready_accounts}/${sum.total_accounts}</span>` : "");
+
+    const banner = document.getElementById("webLimitBanner");
+    const firstWarn = accts.find(a => a.needs_human || a.limit_banner);
+    if (firstWarn) {
+      banner.hidden = false;
+      document.getElementById("webLimitText").textContent = firstWarn.needs_human
+        ? ("! " + (firstWarn.error || "Sign in via Chrome (+ Sign In)"))
+        : (`! ${firstWarn.display}: ${firstWarn.limit_banner}`);
+    } else {
+      banner.hidden = true;
+    }
+
+    const ready = Number(sum.ready_accounts || 0);
+    const total = Number(sum.total_accounts || 0);
+    const paid = Number(sum.paid_accounts || 0);
+    document.getElementById("webKpis").innerHTML = `
+      <div class="kpi"><div class="lbl">Web Pool</div><div class="val" style="color:${ready > 0 ? "var(--good)" : "var(--muted)"}">${ready} / ${total} ready</div><div class="sub">${paid} paid · ${esc(strat)}</div></div>
+      <div class="kpi"><div class="lbl">Aggregate Remaining</div><div class="val">${sum.known_count > 0 ? `5h Σ${Number(sum.h5_sum || 0).toFixed(0)}%` : "-"}</div><div class="sub">${sum.known_count > 0 ? `7d Σ${Number(sum.d7_sum || 0).toFixed(0)}%` : "Auto-probes after sign-in"}</div></div>
+      <div class="kpi"><div class="lbl">Browser Engine</div><div class="val" style="color:${cdp.connected || cdp.has_profile ? "var(--good)" : "var(--amber)"}">${cdp.connected ? "CDP LIVE" : (cdp.has_profile ? "Headless" : "Sign In")}</div><div class="sub">${cdp.connected ? `${cdp.tabs || 0} tab(s)` : (cdp.has_profile ? "Silent auto-launch" : "Click + Sign In once")}</div></div>
+      <div class="kpi"><div class="lbl">DevMode Gateway</div><div class="val" style="color:${gw.running ? "var(--good)" : "var(--muted)"}">${gw.running ? (gw.daemon ? "DAEMON" : "LIVE") : "Optional"}</div><div class="sub">${gw.running ? `${gw.tool_count || 0} tools · ${gw.snapshot_count || 0} snap` : "Tool-Bridge works directly"}</div></div>
+    `;
+
+    const meterCell = (rem, resetText) => {
+      if (rem == null) return `<span class="muted">-</span>`;
+      const pct = Math.max(0, Math.min(100, Number(rem)));
+      const cls = pct <= 15 ? "low" : (pct <= 40 ? "mid" : "");
+      return `<div><div class="row-actions" style="justify-content:space-between; margin-bottom:2px;"><strong>${pct.toFixed(0)}%</strong><span class="muted" style="font-size:10.5px;">${esc(resetText || "")}</span></div><progress class="quota-meter ${cls}" value="${pct}" max="100" aria-label="${pct.toFixed(0)}% remaining"></progress></div>`;
+    };
+
+    document.getElementById("webAccountsBody").innerHTML = accts.map(a => {
+      const stPill = a.available
+        ? `<span class="pill good">ready</span>`
+        : `<span class="pill warn">${a.cooling_sec > 0 ? "❄" + fmtDur(a.cooling_sec) : esc(a.status || "limited")}</span>`;
+      const key = a.account || ("u:" + a.auth_user);
+      return `
+        <tr>
+          <td>${a.active ? "<strong>● " : "○ "}${esc(a.display)}${a.active ? "</strong>" : ""} <span class="muted">(u:${Number(a.auth_user || 0)})</span></td>
+          <td><span class="pill ${String(a.plan || "").includes("Pro") || String(a.plan || "").includes("Ultra") ? "accent" : ""}">${esc(String(a.plan || "-").replace("Google AI ", ""))}</span></td>
+          <td>${meterCell(a.h5_rem, a.h5_reset_text)}</td>
+          <td>${meterCell(a.d7_rem, a.d7_reset_text)}</td>
+          <td>${stPill}</td>
+          <td class="num"><button type="button" class="btn" data-web-use="${esc(key)}" ${a.active ? "disabled" : ""}>${a.active ? "Active" : "Use"}</button></td>
+        </tr>
+      `;
+    }).join("") || `<tr><td colspan="6" class="muted">${cdp.has_profile ? "Probing signed-in /u/0..N accounts…" : "Click + Sign In once (use + Add Account to link multiple Gemini Pro accounts)."}</td></tr>`;
+
+    // Populate account picker dropdown for quick delegation
+    const selEl = document.getElementById("webAcctSel");
+    if (selEl) {
+      const curVal = selEl.value;
+      selEl.innerHTML = `<option value="">Account: Auto (Best Quota)</option>` + accts.map(a => {
+        const key = a.account || ("u:" + a.auth_user);
+        return `<option value="${esc(key)}">${esc(a.display)} (u:${Number(a.auth_user || 0)})</option>`;
+      }).join("");
+      if (curVal) selEl.value = curVal;
+    }
+
+    const epBox = document.getElementById("webEndpointBox");
+    if (gw.running) {
+      const urlToShow = gw.public_mcp_url || gw.local_mcp_url || "";
+      epBox.innerHTML = `
+        <div class="row-actions" style="justify-content:space-between; gap:8px;">
+          <div><span class="muted">Workspace:</span> <strong>${esc(gw.workspace || "-")}</strong></div>
+          ${urlToShow ? `<button type="button" class="btn" data-copy-url="${esc(urlToShow)}">Copy MCP URL</button>` : ""}
+        </div>
+        ${urlToShow ? `<div class="mono-url" style="margin-top:4px;">${esc(urlToShow)}</div>` : ""}
+      `;
+      const wsInput = document.getElementById("webWsInput");
+      if (wsInput && !wsInput.value && gw.workspace) wsInput.placeholder = gw.workspace;
+    } else {
+      epBox.innerHTML = `<span class="muted">Zero-dependency <strong>Tool-Bridge</strong> mode is ready by default (no cloudflared or gateway required). Click <strong>Start Daemon</strong> only if you want an optional background DevMode MCP server.</span>`;
+    }
+
+    document.getElementById("webTasksBody").innerHTML = tasks.map(t => {
+      const stCls = t.status === "completed" ? "good" : (t.status === "running" ? "accent" : (t.status === "needs_human" ? "warn" : "danger"));
+      const summaryLine = (t.report && t.report.summary) || t.needs_human_reason || t.error || "";
+      const actBtn = t.status === "running"
+        ? `<button type="button" class="btn danger" data-cancel-web="${esc(t.id)}">Cancel</button>`
+        : `<span class="muted">${(t.files_changed || []).length ? `${t.files_changed.length} file(s)` : "-"}</span>`;
+      return `
+        <tr>
+          <td>
+            <div><strong>${esc(t.id)}</strong> <span class="muted">${esc(String(t.prompt || "").slice(0, 64))}</span></div>
+            ${summaryLine ? `<div class="snippet" title="${esc(summaryLine)}">${esc(summaryLine)}</div>` : ""}
+          </td>
+          <td><span class="muted">${esc(t.account || ("u:" + (t.auth_user || 0)))}</span> <span class="pill">${esc(t.mode || "-")}</span></td>
+          <td><span class="pill ${stCls}">${esc(t.status)}</span></td>
+          <td class="num">${Number(t.tool_calls || 0)}</td>
+          <td class="num">${actBtn}</td>
+        </tr>
+      `;
+    }).join("") || '<tr><td colspan="5" class="muted">No Gemini Web tasks yet.</td></tr>';
+
+    document.getElementById("webAuditBody").innerHTML = audit.slice().reverse().map(a => `
+      <tr>
+        <td><strong>${esc(a.tool)}</strong>${a.mutated ? ' <span class="pill warn">write</span>' : ""}${a.is_error ? ' <span class="pill danger">err</span>' : ""}</td>
+        <td><span class="pill">${esc(a.source || "devmode")}</span></td>
+        <td class="muted">${esc(a.summary || "")}</td>
+        <td class="num muted">${Number(a.duration_ms || 0)}ms</td>
+      </tr>
+    `).join("") || '<tr><td colspan="4" class="muted">No tool calls recorded yet.</td></tr>';
+  }
+
   async function refreshTab(force) {
     try {
       if (state.tab === "pool") {
@@ -512,6 +763,9 @@
       } else if (state.tab === "colab") {
         state.colab = await callTool("get_colab_status", { refresh: true });
         renderColab();
+      } else if (state.tab === "web") {
+        state.web = await callTool("get_web_status", { refresh_quota: !!force, auto_refresh: true });
+        renderWeb();
       } else {
         state.usage = await callTool("get_token_usage", { range: state.usageRange, source: state.usageSource });
         renderUsage();
@@ -642,6 +896,157 @@
         await refreshTab(false);
       } catch (e) { toast(e.message); }
     }
+    const copyBtn = ev.target.closest("[data-copy-url]");
+    if (copyBtn) {
+      const txt = copyBtn.dataset.copyUrl || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => toast("Copied MCP URL")).catch(() => toast(txt));
+      } else {
+        toast(txt);
+      }
+    }
+    const cancelWeb = ev.target.closest("[data-cancel-web]");
+    if (cancelWeb) {
+      try {
+        await callTool("web_agent_cancel", { task_id: cancelWeb.dataset.cancelWeb });
+        toast("Cancelled " + cancelWeb.dataset.cancelWeb);
+        await refreshTab(false);
+      } catch (e) { toast(e.message); }
+    }
+    const useWeb = ev.target.closest("[data-web-use]");
+    if (useWeb) {
+      try {
+        await callTool("web_set_account", { account: useWeb.dataset.webUse });
+        toast("Preferred web account → " + useWeb.dataset.webUse);
+        state.web = await callTool("get_web_status", { refresh_quota: false, auto_refresh: false });
+        renderWeb();
+      } catch (e) { toast(e.message); }
+    }
+  });
+
+  document.getElementById("webPolicySel").addEventListener("change", async ev => {
+    const sel = ev.target;
+    const next = sel.value;
+    sel.disabled = true;
+    try {
+      await callTool("web_set_account", { policy: next });
+      toast("Web delegation policy → " + next + " (plugin rules synced)");
+    } catch (e) { toast(e.message); }
+    finally { sel.disabled = false; }
+  });
+
+  document.getElementById("btnWebStrategy").addEventListener("click", async () => {
+    const btn = document.getElementById("btnWebStrategy");
+    const next = (btn.dataset.strategy === "drain") ? "balanced" : "drain";
+    btn.disabled = true;
+    try {
+      await callTool("web_set_account", { strategy: next });
+      toast("Web pool strategy → " + next);
+      state.web = await callTool("get_web_status", { refresh_quota: false, auto_refresh: false });
+      renderWeb();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("btnWebLogin").addEventListener("click", async () => {
+    try {
+      await callTool("web_browser_login", { add_account: false });
+      toast("Opened Chrome for one-time Gemini Web sign-in");
+    } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById("btnWebAddAcct").addEventListener("click", async () => {
+    try {
+      await callTool("web_browser_login", { add_account: true });
+      toast("Opened Google AddSession — sign in to add another Pro account");
+    } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById("btnWebGwToggle").addEventListener("click", async () => {
+    const btn = document.getElementById("btnWebGwToggle");
+    const action = btn.dataset.action || "start";
+    btn.disabled = true;
+    try {
+      toast(action === "start" ? "Starting background Web Gateway daemon…" : "Stopping Web Gateway daemon…");
+      await callTool("web_gateway_control", { action });
+      toast(action === "start" ? "Web Gateway daemon started" : "Web Gateway stopped");
+      state.web = await callTool("get_web_status", { refresh_quota: false, auto_refresh: false });
+      renderWeb();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("btnWebProbeQuota").addEventListener("click", async () => {
+    const btn = document.getElementById("btnWebProbeQuota");
+    btn.disabled = true;
+    try {
+      toast("Silently sweeping /u/0..N Gemini Web quotas…");
+      state.web = await callTool("get_web_quota", { refresh: true });
+      renderWeb();
+      toast("Web multi-account pool updated");
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("btnWebRollback").addEventListener("click", async () => {
+    const btn = document.getElementById("btnWebRollback");
+    btn.disabled = true;
+    try {
+      const res = await callTool("web_agent_rollback", {});
+      toast("Rolled back snapshot " + (res.snapshot_id || ""));
+      await refreshTab(false);
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  const webWsForm = document.getElementById("webWsForm");
+  const webWsInput = document.getElementById("webWsInput");
+  webWsInput.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
+      ev.preventDefault();
+      webWsForm.requestSubmit();
+    }
+  });
+  webWsForm.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const ws = webWsInput.value.trim();
+    if (!ws) { webWsInput.focus(); return; }
+    const btn = document.getElementById("btnWebWsSwitch");
+    btn.disabled = true;
+    try {
+      await callTool("set_web_workspace", { workspace: ws });
+      webWsInput.value = "";
+      toast("Gateway workspace switched");
+      await refreshTab(false);
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  const webDelegateForm = document.getElementById("webDelegateForm");
+  webDelegateForm.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const promptEl = document.getElementById("webPromptInput");
+    const prompt = promptEl.value.trim();
+    if (!prompt) { promptEl.focus(); return; }
+    const btn = document.getElementById("btnWebDispatch");
+    btn.disabled = true;
+    try {
+      const wait = !document.getElementById("webAsyncChk").checked;
+      toast(wait ? "Running task on Gemini Web Pro…" : "Dispatching background task…");
+      const res = await callTool("web_agent_run", {
+        prompt,
+        account: document.getElementById("webAcctSel").value || undefined,
+        mode: document.getElementById("webModeSel").value,
+        model: document.getElementById("webModelSel").value,
+        read_only: document.getElementById("webReadOnlyChk").checked,
+        wait
+      });
+      promptEl.value = "";
+      toast(`Task ${res.id || ""} → ${res.status || "dispatched"}`);
+      state.web = await callTool("get_web_status", { refresh_quota: false });
+      renderWeb();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
   });
 
   document.getElementById("btnStopAll").addEventListener("click", async () => {
@@ -679,7 +1084,7 @@
 
   // MCP Apps host handshake
   rpc("ui/initialize", {
-    appInfo: { name: "agy-pro", version: "0.1.6" },
+    appInfo: { name: "agy-pro", version: "0.1.7" },
     appCapabilities: {},
     protocolVersion: "2026-01-26"
   }).then(res => {

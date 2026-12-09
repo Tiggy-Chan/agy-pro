@@ -367,4 +367,5 @@ func TestRetryHintMillisOverflowAndConcurrentStateIsolation(t *testing.T) {
 	for g := 0; g < 7; g++ {
 		<-done
 	}
+	prov.waitPrewarm()
 }

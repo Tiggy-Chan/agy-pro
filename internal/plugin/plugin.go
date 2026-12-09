@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"github.com/Tiggy-Chan/agy-pro/internal/webagent"
 )
 
 //go:embed assets/logo.svg
@@ -26,6 +27,7 @@ type InstallOptions struct {
 	Dir         string
 	BinaryPath  string
 	WithSidecar bool
+	WebPolicy   string // balanced (default) | aggressive | quota-guard | manual
 }
 
 // InstallResult summarizes written plugin files.
@@ -35,6 +37,7 @@ type InstallResult struct {
 	Binary    string
 	Files     []string
 	HasGuard  bool
+	WebPolicy string
 }
 
 // Status reports the installed plugin state on this machine.
@@ -44,6 +47,7 @@ type Status struct {
 	Version     string `json:"version,omitempty"`
 	BinaryPath  string `json:"binary_path,omitempty"`
 	HasSidecar  bool   `json:"has_sidecar"`
+	WebPolicy   string `json:"web_policy,omitempty"`
 }
 
 // Install writes a schema-compliant Antigravity Plugin + MCP App + Rules + Skill (+ optional Sidecar)
@@ -70,12 +74,13 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		"name":        PluginName,
 		"displayName": "agy-pro",
 		"version":     vault.Version,
-		"description": "Pure-Go multi-account pool, Desktop hot-swap control, Google Colab GPU workbench & unified Desktop/CLI token usage analytics.",
+		"description": "Pure-Go multi-account pool, Desktop hot-swap control, Google Colab GPU workbench, unified Desktop/CLI token usage analytics, and Gemini Web Pro AI delegation & live web quota monitor.",
 		"logo":        "assets/logo.svg",
 		"suggestedPrompts": []string{
-			"Open the agy-pro dashboard to inspect my account pool, Colab GPUs, and token usage",
+			"Open the agy-pro dashboard to inspect my account pool, Colab GPUs, token usage, and Gemini Web Pro quota",
+			"Check my live Gemini Web Pro 5-hour and weekly quota via agy-pro",
+			"Delegate a codebase reconnaissance or edit task to Gemini Web Pro so it runs on my web subscription quota",
 			"Run my Python script on a Colab GPU (G4,A100,L4 fallback) and auto-stop when finished",
-			"Check if any Google Colab VM is still burning compute units and stop it",
 		},
 		"author": map[string]string{
 			"name": vault.Author,
@@ -83,7 +88,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		},
 		"homepage":   vault.RepoURL,
 		"repository": vault.RepoURL,
-		"keywords":   []string{"colab", "gpu", "quota", "usage", "multi-account"},
+		"keywords":   []string{"colab", "gpu", "quota", "usage", "multi-account", "gemini-web", "subagent"},
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -103,13 +108,23 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		return nil, err
 	}
 
+	webPolicy := strings.TrimSpace(opts.WebPolicy)
+	if webPolicy == "" {
+		webPolicy = webagent.EffectivePolicy(webagent.NewStore("").LoadState())
+	} else if norm, ok := webagent.NormalizePolicy(webPolicy); ok {
+		webPolicy = norm
+	} else {
+		webPolicy = webagent.DefaultWebPolicy
+	}
+
 	files := map[string][]byte{
-		"plugin.json":                      append(manifestBytes, '\n'),
-		"mcp_config.json":                  append(mcpBytes, '\n'),
-		"assets/logo.svg":                  logoSVG,
-		"README.md":                        []byte(pluginReadmeMD),
-		"rules/AGENTS.md":                  []byte(pluginRuleMD),
-		"skills/agy-pro-colab/SKILL.md":    []byte(pluginSkillMD),
+		"plugin.json":                       append(manifestBytes, '\n'),
+		"mcp_config.json":                   append(mcpBytes, '\n'),
+		"assets/logo.svg":                   logoSVG,
+		"README.md":                         []byte(pluginReadmeMD),
+		"rules/AGENTS.md":                   []byte(renderPluginRuleMD(webPolicy)),
+		"skills/agy-pro-colab/SKILL.md":     []byte(pluginSkillMD),
+		"skills/agy-pro-web-agent/SKILL.md": []byte(pluginWebAgentSkillMD),
 	}
 
 	if opts.WithSidecar {
@@ -135,6 +150,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		"README.md",
 		"rules/AGENTS.md",
 		"skills/agy-pro-colab/SKILL.md",
+		"skills/agy-pro-web-agent/SKILL.md",
 	}
 	if opts.WithSidecar {
 		orderedPaths = append(orderedPaths, "sidecars/colab-guard/sidecar.json")
@@ -157,12 +173,36 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		_ = os.RemoveAll(filepath.Join(dir, "sidecars", "colab-guard"))
 	}
 	return &InstallResult{
-		Dir:      dir,
-		Version:  vault.Version,
-		Binary:   binPath,
-		Files:    written,
-		HasGuard: opts.WithSidecar,
+		Dir:       dir,
+		Version:   vault.Version,
+		Binary:    binPath,
+		Files:     written,
+		HasGuard:  opts.WithSidecar,
+		WebPolicy: webPolicy,
 	}, nil
+}
+
+// SyncWebPolicyRule updates rules/AGENTS.md in an already-installed agy-pro plugin directory
+// so changing `agy-pro web policy` takes effect immediately without reinstalling everything.
+func SyncWebPolicyRule(dir, webPolicy string) (bool, error) {
+	if strings.TrimSpace(dir) == "" {
+		dir = DefaultPluginDir()
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugin.json")); err != nil {
+		return false, nil
+	}
+	norm, ok := webagent.NormalizePolicy(webPolicy)
+	if !ok {
+		return false, fmt.Errorf("invalid web policy %q", webPolicy)
+	}
+	rulePath := filepath.Join(dir, "rules", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(rulePath), 0o755); err != nil {
+		return false, err
+	}
+	if err := vault.AtomicWriteFile(rulePath, []byte(renderPluginRuleMD(norm)), 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Uninstall removes an installed agy-pro plugin directory after verifying plugin.json ownership.
@@ -224,7 +264,46 @@ func InspectStatus(dir string) Status {
 	if _, err := os.Stat(filepath.Join(dir, "sidecars", "colab-guard", "sidecar.json")); err == nil {
 		st.HasSidecar = true
 	}
+	if ruleRaw, err := os.ReadFile(filepath.Join(dir, "rules", "AGENTS.md")); err == nil {
+		st.WebPolicy = detectPolicyFromRule(string(ruleRaw))
+	}
 	return st
+}
+
+func detectPolicyFromRule(md string) string {
+	for _, p := range []string{webagent.PolicyAggressive, webagent.PolicyQuotaGuard, webagent.PolicyManual, webagent.PolicyBalanced} {
+		if strings.Contains(md, "Web Delegation Policy: `"+p+"`") {
+			return p
+		}
+	}
+	return webagent.DefaultWebPolicy
+}
+
+func renderPluginRuleMD(policy string) string {
+	norm, ok := webagent.NormalizePolicy(policy)
+	if !ok {
+		norm = webagent.DefaultWebPolicy
+	}
+	var triggerLine string
+	switch norm {
+	case webagent.PolicyAggressive:
+		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Pro web subscription usage. Proactively offload heavy repo reconnaissance, multi-file analysis, unit tests, docs, code reviews, and self-contained feature work via `agy-pro-web-agent` (`web_agent_run`, preferring `wait: false` background tasks for multi-step work). Keep only trivial 1–2 file quick edits, tightly coupled architecture refactors requiring XHigh reasoning, and secret-bearing operations on native Antigravity."
+	case webagent.PolicyQuotaGuard:
+		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for normal work. Activate `agy-pro-web-agent` (`web_agent_run`) only when the user explicitly requests Gemini Web OR when native Antigravity pool quota is low (<20% remaining / cooling across accounts)."
+	case webagent.PolicyManual:
+		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `web_agent_run` when the user explicitly asks to use Gemini Web / web quota."
+	default:
+		triggerLine = "**Active Web Delegation Policy: `balanced`** — Proactively offload high-token, well-bounded tasks to Gemini Web Pro via `agy-pro-web-agent` (`web_agent_run`) when the web pool is signed in and ready: (a) broad read-only codebase exploration, log/doc summarization, or code review (`read_only: true`); (b) standalone unit-test or documentation generation; (c) whenever native Antigravity quota is low (<20% remaining or cooling) or the user asks to save Antigravity quota. Keep small 1–2 file edits, quick Q&A, tightly coupled refactors needing XHigh reasoning, and secret-bearing work on native Antigravity."
+	}
+
+	return `# agy-pro Colab Cost & Gemini Web Routing Guard
+
+1. **Always stop Colab GPU/TPU runtimes when finished**: Google Colab bills Compute Units continuously while a VM is alive even when idle. For one-shot scripts, pass ` + "`auto_stop: true`" + ` to ` + "`run_colab_code`" + `, or call ` + "`stop_colab_runtime`" + ` immediately after retrieving outputs and verify ` + "`0.00 CU/h`" + ` burn rate.
+2. **Download artifacts before stopping**: Stopping a Colab runtime destroys its ephemeral ` + "`/content`" + ` disk. Retrieve plots, checkpoints, or generated images via ` + "`colab_download_file`" + ` before calling ` + "`stop_colab_runtime`" + `.
+3. **Prefer right-sized GPUs with fallback**: Default to ` + "`L4`" + ` for standard inference/testing, or pass comma-separated fallback chains such as ` + "`G4,A100,L4`" + ` when requesting high-VRAM GPUs during peak hours.
+4. **Gemini Web Pro Auto-Delegation Boundary**: ` + triggerLine + `
+5. **Gemini Web Safety & Silent Fallback**: Before auto-delegating, verify web pool readiness via ` + "`get_web_status`" + ` (if not signed in or all web accounts are exhausted, fall back silently to native Antigravity without blocking the user). Never send ` + "`.env`" + ` files, credentials, or secrets to Gemini Web; never attempt to bypass Google login/CAPTCHA gates (surface ` + "`needs_human`" + ` immediately); always verify edits locally (diff/tests) and remember ` + "`web_agent_rollback`" + ` atomically undoes the last patch.
+`
 }
 
 const pluginReadmeMD = `# agy-pro Workbench for Antigravity
@@ -234,13 +313,7 @@ Pure-Go, zero-Python Antigravity Plugin + MCP App powered by your local ` + "`ag
 - **Account Pool & Desktop Hot-Swap**: Monitor Gemini + Claude/GPT 5h/7d quotas across all vault accounts and live hot-swap accounts when Antigravity Desktop is launched via ` + "`agy-pro app`" + `.
 - **Google Colab GPU Workbench**: Zero-relogin multi-account CU balances, 90-day FIFO expiry, multi-GPU auto-fallback (` + "`G4,A100,L4`" + `), Jupyter WebSocket code execution, file sync, and one-click stop guard.
 - **Unified Token Usage**: Aggregates both Antigravity Desktop (` + "`~/.gemini/antigravity`" + `) and Antigravity CLI (` + "`~/.gemini/antigravity-cli`" + `) token bills across Today / 7d / All.
-`
-
-const pluginRuleMD = `# agy-pro Colab Cost Guard
-
-1. **Always stop Colab GPU/TPU runtimes when finished**: Google Colab bills Compute Units continuously while a VM is alive even when idle. For one-shot scripts, pass ` + "`auto_stop: true`" + ` to ` + "`run_colab_code`" + `, or call ` + "`stop_colab_runtime`" + ` immediately after retrieving outputs and verify ` + "`0.00 CU/h`" + ` burn rate.
-2. **Download artifacts before stopping**: Stopping a Colab runtime destroys its ephemeral ` + "`/content`" + ` disk. Retrieve plots, checkpoints, or generated images via ` + "`colab_download_file`" + ` before calling ` + "`stop_colab_runtime`" + `.
-3. **Prefer right-sized GPUs with fallback**: Default to ` + "`L4`" + ` for standard inference/testing, or pass comma-separated fallback chains such as ` + "`G4,A100,L4`" + ` when requesting high-VRAM GPUs during peak hours.
+- **Gemini Web Pro Subagent & Live Web Quota**: Delegates local workspace reconnaissance or edits to your Gemini Web Pro subscription via Streamable HTTP MCP (Developer Mode) or Local Tool-Bridge (` + "`gemini.google.com/app`" + `), with real-time 5h/Weekly web quota monitoring and one-click atomic rollback.
 `
 
 const pluginSkillMD = `---
@@ -263,4 +336,55 @@ Use the bundled ` + "`agy-pro`" + ` MCP tools directly — no Python or separate
   1. Check balances & active VMs with ` + "`get_colab_status`" + `.
   2. Use ` + "`run_colab_code`" + ` with ` + "`gpu: \"G4,A100,L4\"`" + ` (or ` + "`\"L4\"`" + `) and ` + "`auto_stop: true`" + ` for one-shot jobs.
   3. For multi-step workflows, call ` + "`create_colab_runtime`" + `, upload/run/download via ` + "`colab_upload_file`" + ` / ` + "`run_colab_code`" + ` / ` + "`colab_download_file`" + `, then always finish with ` + "`stop_colab_runtime`" + ` and confirm ` + "`0.00 CU/h`" + `.
+`
+
+const pluginWebAgentSkillMD = `---
+name: agy-pro-web-agent
+description: >-
+  Route high-token coding, codebase exploration, review, test writing, and
+  documentation tasks to Gemini Web Pro (consuming your Google AI Pro web
+  subscription pool) and monitor real-time 5h/weekly web quotas via agy-pro MCP
+  tools. Use when offloading heavy read-only exploration, standalone tests/docs/reviews,
+  when Antigravity native quota is low, or when the user asks to use Gemini Web,
+  check web quota, switch delegation policy, or roll back a web-agent patch.
+---
+
+# agy-pro Gemini Web Pro Routing & Subagent Playbook
+
+Use this playbook to combine **native Antigravity** (fast parallel tools, XHigh reasoning, tight IDE feedback) with your **Gemini Web Pro multi-account pool** (separate 5h + weekly compute allowance, zero Antigravity token drain).
+
+## 1. Decision Matrix — When to Delegate vs Keep Native
+
+| Task Type | Route To | Recommended Options |
+| :--- | :--- | :--- |
+| Broad repo reconnaissance, architecture summary, large log/doc reading | **Gemini Web Pro** | ` + "`read_only: true`" + `, ` + "`model: \"pro\"`" + ` |
+| Standalone code review, bug/security audit, diff summary | **Gemini Web Pro** | ` + "`read_only: true`" + `, ` + "`model: \"thinking\"`" + ` or ` + "`\"pro\"`" + ` |
+| Self-contained unit tests, README/docs, boilerplate or isolated module edits | **Gemini Web Pro** | ` + "`wait: false`" + ` (background) or ` + "`wait: true`" + `, then verify locally |
+| Native Antigravity pool low (` + "`<20%`" + ` / cooling) on medium-to-large tasks | **Gemini Web Pro** | ` + "`mode: \"auto\"`" + ` (auto-picks highest-quota web Pro account) |
+| Small 1–2 file quick edits, simple Q&A, one-liner commands | **Stay Native** | Native tools finish in <2s; web round-trip adds overhead |
+| Tightly coupled multi-module refactors needing XHigh reasoning or Swarm/MCP chaining | **Stay Native** | Native Antigravity preserves full thought signatures & auto-compact |
+| Tasks touching ` + "`.env`" + `, credentials, API keys, private keys, or unredacted secrets | **Stay Native** | Never send secrets through browser web sessions |
+
+## 2. Pre-Flight Check & Graceful Fallback
+
+1. Call ` + "`get_web_status`" + ` (with ` + "`auto_refresh: true`" + `) to inspect:
+   - ` + "`cdp.has_profile`" + ` / ` + "`cdp.connected`" + ` (after one-time ` + "`agy-pro web login`" + `, headless Chrome runs silently with zero window popup).
+   - ` + "`pool_summary.ready_accounts`" + ` and per-account 5h / weekly remaining %.
+2. **Silent fallback on auto-delegation**: If the user did *not* explicitly ask for Gemini Web and the web pool is not signed in or has ` + "`ready_accounts == 0`" + `, silently perform the task on native Antigravity instead of blocking or nagging.
+3. If the user *explicitly* asked for Gemini Web and is not signed in, call ` + "`web_browser_login`" + ` (or ` + "`add_account: true`" + ` to add extra Gemini Pro accounts).
+
+## 3. Delegation & Verification SOP
+
+1. **Write a crisp, bounded brief** for ` + "`web_agent_run`" + `:
+   - Specify exact ` + "`workspace`" + `, scope (target files/dirs), constraints, and required checks.
+   - Leave ` + "`account`" + ` empty so ` + "`agy-pro`" + ` automatically selects the best available Pro account and fails over automatically if a web rate-limit banner appears.
+   - Use ` + "`mode: \"auto\"`" + ` (zero-dependency Tool-Bridge works immediately on standard ` + "`gemini.google.com/app`" + ` with no ` + "`cloudflared`" + `; upgrades automatically to Streamable HTTP DevMode if ` + "`agy-pro web serve -d`" + ` is running).
+   - For heavy tasks where you have other work to do, pass ` + "`wait: false`" + ` and check completion later via ` + "`web_agent_status`" + `.
+2. **Always verify writes locally**:
+   - After any write task completes, inspect ` + "`git diff`" + ` and run targeted build/tests natively before reporting success.
+   - If the web agent produced an undesirable edit, call ` + "`web_agent_rollback`" + ` to atomically revert the last ` + "`safe_patch`" + ` snapshot.
+3. **Human-in-the-loop**:
+   - If ` + "`status == \"needs_human\"`" + `, inform the user clearly (sign-in/CAPTCHA required in Chrome) and stop—never attempt to bypass authentication or verification gates.
+4. **Policy tuning**:
+   - Users can adjust automatic delegation aggressiveness anytime via ` + "`web_set_account`" + ` (` + "`policy`" + `: ` + "`balanced`" + ` | ` + "`aggressive`" + ` | ` + "`quota-guard`" + ` | ` + "`manual`" + `) or ` + "`agy-pro web policy <mode>`" + `.
 `

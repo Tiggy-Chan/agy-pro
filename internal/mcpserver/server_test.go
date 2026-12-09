@@ -71,19 +71,19 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	if !strings.Contains(string(initRaw), "io.modelcontextprotocol/ui") {
 		t.Fatalf("initialize missing MCP Apps extension: %s", string(initRaw))
 	}
-	// 3. resources/read returns embedded HTML with ui/initialize handshake
+	// 3. resources/read returns embedded HTML with ui/initialize handshake and Web AI 5th tab
 	resRaw, _ := json.Marshal(byID[3]["result"])
-	if !strings.Contains(string(resRaw), "text/html;profile=mcp-app") || !strings.Contains(string(resRaw), "ui/initialize") {
-		t.Fatalf("resources/read missing MCP App HTML: %s", string(resRaw)[:300])
+	if !strings.Contains(string(resRaw), "text/html;profile=mcp-app") || !strings.Contains(string(resRaw), "ui/initialize") || !strings.Contains(string(resRaw), "tab-web") {
+		t.Fatalf("resources/read missing MCP App HTML or Web AI tab: %s", string(resRaw)[:300])
 	}
-	// 4. tools/list advertises com.google.antigravity/ui aux_pane + global entrypoints
+	// 4. tools/list advertises com.google.antigravity/ui entrypoints and Web AI delegation tools
 	toolsRaw, _ := json.Marshal(byID[4]["result"])
-	if !strings.Contains(string(toolsRaw), "com.google.antigravity/ui") || !strings.Contains(string(toolsRaw), "aux_pane") || !strings.Contains(string(toolsRaw), "global") {
-		t.Fatalf("tools/list missing Antigravity UI entrypoints: %s", string(toolsRaw))
+	if !strings.Contains(string(toolsRaw), "com.google.antigravity/ui") || !strings.Contains(string(toolsRaw), "web_agent_run") || !strings.Contains(string(toolsRaw), "get_web_quota") {
+		t.Fatalf("tools/list missing Antigravity UI or Web AI tools: %s", string(toolsRaw))
 	}
-	// 5. open_dashboard returns pool + colab + usage structured content
+	// 5. open_dashboard returns pool + colab + usage + web structured content
 	dashRaw, _ := json.Marshal(byID[5]["result"])
-	if !strings.Contains(string(dashRaw), `"pool"`) || !strings.Contains(string(dashRaw), `"colab"`) || !strings.Contains(string(dashRaw), `"usage"`) {
+	if !strings.Contains(string(dashRaw), `"pool"`) || !strings.Contains(string(dashRaw), `"colab"`) || !strings.Contains(string(dashRaw), `"usage"`) || !strings.Contains(string(dashRaw), `"web"`) {
 		t.Fatalf("open_dashboard missing structured sections: %s", string(dashRaw))
 	}
 	// 6. switch_account updates vault active to bob@example.com

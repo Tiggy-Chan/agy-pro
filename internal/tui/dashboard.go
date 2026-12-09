@@ -19,6 +19,7 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"github.com/Tiggy-Chan/agy-pro/internal/webagent"
 )
 
 type ActionKind int
@@ -52,7 +53,8 @@ const (
 	tabSessions         = 1
 	tabUsage            = 2
 	tabColab            = 3
-	tabCount            = 4
+	tabWeb              = 4
+	tabCount            = 5
 )
 
 type model struct {
@@ -88,7 +90,12 @@ type model struct {
 	colabLoading     bool
 	colabCursor      int
 	confirmStopColab string
-	homeDir       string
+	webStore         *webagent.Store
+	webSnap          webSnapshot
+	webCursor        int
+	webLoaded        bool
+	webLoading       bool
+	homeDir          string
 	width         int
 	height        int
 	spinner       spinner.Model
@@ -117,6 +124,7 @@ func newModel(v *vault.Vault, agyBin string) model {
 		usageRange:    usage.RangeToday,
 		colabStore:    colab.NewStore(v.StateDir),
 		colabStatuses: map[string]*colab.AccountStatus{},
+		webStore:      webagent.NewStore(v.StateDir),
 		spinner:       sp,
 		refreshing:    map[string]bool{},
 		autoRefreshOn: true,
@@ -127,6 +135,7 @@ func newModel(v *vault.Vault, agyBin string) model {
 	m.reload()
 	m.reloadSessions()
 	m.reloadColabCache()
+	m.reloadWebCache()
 	for i, e := range m.order {
 		if e == m.state.Active {
 			m.cursor = i
@@ -472,6 +481,44 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case webLoadedMsg:
+		m.webLoading = false
+		m.webLoaded = true
+		m.webSnap = msg.snap
+		if msg.err != nil {
+			m.toast = fmt.Sprintf("! %v", msg.err)
+			m.toastStyle = ui.SAmber
+		} else if msg.manual {
+			m.toast = i18n.T("ui.toast.web_refreshed")
+			m.toastStyle = ui.SGood
+		} else if m.toast == i18n.T("ui.toast.web_refreshing") {
+			m.toast = ""
+		}
+		return m, nil
+
+	case webRollbackMsg:
+		if msg.err != nil {
+			m.toast = fmt.Sprintf("! %v", msg.err)
+			m.toastStyle = ui.SAmber
+		} else if msg.res != nil {
+			m.toast = i18n.T("ui.toast.web_rolled_back", msg.res.SnapshotID)
+			m.toastStyle = ui.SGood
+		}
+		return m, nil
+
+	case webLoginLaunchedMsg:
+		if msg.err != nil {
+			m.toast = fmt.Sprintf("! %v", msg.err)
+			m.toastStyle = ui.SAmber
+		} else if msg.addAccount {
+			m.toast = i18n.T("ui.toast.web_add_launched")
+			m.toastStyle = ui.SGood
+		} else {
+			m.toast = i18n.T("ui.toast.web_login_launched")
+			m.toastStyle = ui.SGood
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		k := msg.String()
 		if m.confirmStopColab != "" {
@@ -548,6 +595,63 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "4":
 			return m.switchTab(tabColab)
+
+		case "5":
+			return m.switchTab(tabWeb)
+		}
+
+		if m.tab == tabWeb {
+			switch k {
+			case "up", "k":
+				if len(m.webSnap.Accounts) > 0 && m.webCursor > 0 {
+					m.webCursor--
+				}
+				return m, nil
+			case "down", "j":
+				if len(m.webSnap.Accounts) > 0 && m.webCursor < len(m.webSnap.Accounts)-1 {
+					m.webCursor++
+				}
+				return m, nil
+			case "s", "enter":
+				if len(m.webSnap.Accounts) > 0 && m.webCursor < len(m.webSnap.Accounts) {
+					sel := m.webSnap.Accounts[m.webCursor]
+					key := sel.Account
+					if key == "" {
+						key = fmt.Sprintf("u:%d", sel.AuthUser)
+					}
+					if _, err := m.webStore.SetActiveAccount(key); err == nil {
+						m.reloadWebCache()
+						m.toast = i18n.T("ui.toast.set_active", m.dispEmail(key))
+						m.toastStyle = ui.SGood
+					}
+				}
+				return m, nil
+			case "b":
+				nextStrat := webagent.WebStrategyDrain
+				if m.webSnap.Strategy == webagent.WebStrategyDrain {
+					nextStrat = webagent.WebStrategyBalanced
+				}
+				m.webStore.SetStrategy(nextStrat)
+				m.reloadWebCache()
+				m.toast = fmt.Sprintf("✓ Web strategy: %s", nextStrat)
+				m.toastStyle = ui.SGood
+				return m, nil
+			case "l":
+				return m, launchWebLoginCmd(m.vault, false)
+			case "a":
+				return m, launchWebLoginCmd(m.vault, true)
+			case "r":
+				if !m.webLoading {
+					m.webLoading = true
+					m.toast = i18n.T("ui.toast.web_refreshing")
+					m.toastStyle = ui.SHeadDim
+					return m, loadWebSnapshotCmd(m.vault, true, true)
+				}
+				return m, nil
+			case "u":
+				return m, rollbackWebPatchCmd(m.vault)
+			}
+			return m, nil
 		}
 
 		if m.tab == tabColab {
@@ -973,6 +1077,22 @@ func (m model) switchTab(target int) (tea.Model, tea.Cmd) {
 			return m, refreshColabCmd(m.vault, m.agyBin, m.order, false)
 		}
 		return m, nil
+	case tabWeb:
+		m.reloadWebCache()
+		if !m.webLoading {
+			now := float64(time.Now().UnixNano()) / 1e9
+			st := m.webStore.LoadState()
+			needLive := m.webSnap.HasProfile && webagent.NeedsAutoRefresh(st, now)
+			if !m.webLoaded || needLive {
+				m.webLoading = true
+				if needLive {
+					m.toast = i18n.T("ui.toast.web_refreshing")
+					m.toastStyle = ui.SHeadDim
+				}
+				return m, loadWebSnapshotCmd(m.vault, needLive, false)
+			}
+		}
+		return m, nil
 	default:
 		return m, nil
 	}
@@ -1018,6 +1138,7 @@ func (m model) View() string {
 	pillSess := ui.SDim.Render(sessLabel)
 	pillUsage := ui.SDim.Render(i18n.T("ui.tab.usage"))
 	pillColab := renderColabTabPill(m.tab == tabColab, colabVMs)
+	pillWeb := renderWebTabPill(m.tab == tabWeb, m.webSnap)
 	switch m.tab {
 	case tabPool:
 		pillPool = ui.BadgeActive.Render(i18n.T("ui.tab.pool"))
@@ -1027,7 +1148,11 @@ func (m model) View() string {
 		pillUsage = ui.BadgeActive.Render(i18n.T("ui.tab.usage"))
 	}
 
-	leftHead := ui.Brand("agy-pro") + " " + ui.SDim.Render("v"+vault.Version) + "  " + pillPool + " " + pillSess + " " + pillUsage + " " + pillColab
+	brandHead := ui.Brand("agy-pro")
+	if innerW >= 104 {
+		brandHead += " " + ui.SDim.Render("v"+vault.Version)
+	}
+	leftHead := brandHead + "  " + pillPool + " " + pillSess + " " + pillUsage + " " + pillColab + " " + pillWeb
 	var headerLine string
 	switch m.tab {
 	case tabPool:
@@ -1116,6 +1241,14 @@ func (m model) View() string {
 		} else {
 			headerLine += "  " + rightHead
 		}
+	case tabWeb:
+		rightHead := renderWebRightHead(m.webSnap)
+		headerLine = leftHead
+		if gap := innerW - lipgloss.Width(leftHead) - lipgloss.Width(rightHead); gap > 1 {
+			headerLine += strings.Repeat(" ", gap) + rightHead
+		} else {
+			headerLine += "  " + rightHead
+		}
 	}
 
 	// ---- Body ----
@@ -1123,7 +1256,9 @@ func (m model) View() string {
 	body.WriteString(headerLine + "\n")
 	body.WriteString(ui.Hairline(innerW) + "\n")
 
-	if m.tab == tabColab {
+	if m.tab == tabWeb {
+		body.WriteString(m.renderWebBody(innerW))
+	} else if m.tab == tabColab {
 		body.WriteString(m.renderColabBody(innerW))
 	} else if m.tab == tabUsage {
 		body.WriteString(m.renderUsageBody(innerW))
@@ -1278,9 +1413,21 @@ func (m model) View() string {
 	// ---- Footer Keybinds ----
 	var keys []string
 	switch m.tab {
+	case tabWeb:
+		keys = []string{
+			ui.KeyHint("tab/1-5", i18n.T("ui.key.tabs")),
+			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
+			ui.KeyHint("s", i18n.T("ui.key.set_active")),
+			ui.KeyHint("b", i18n.T("ui.key.strategy")),
+			ui.KeyHint("l/a", i18n.T("ui.key.web_login_add")),
+			ui.KeyHint("r", i18n.T("ui.key.web_refresh")),
+			ui.KeyHint("u", i18n.T("ui.key.web_rollback")),
+			ui.KeyHint("m", i18n.T("ui.key.mask")),
+			ui.KeyHint("q", i18n.T("ui.key.quit")),
+		}
 	case tabColab:
 		keys = []string{
-			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-5", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("r", i18n.T("ui.key.refresh")),
 			ui.KeyHint("x", i18n.T("ui.key.colab_stop_one")),
@@ -1291,7 +1438,7 @@ func (m model) View() string {
 		}
 	case tabUsage:
 		keys = []string{
-			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-5", i18n.T("ui.key.tabs")),
 			ui.KeyHint("←/→/t", i18n.T("ui.key.range")),
 			ui.KeyHint("v", i18n.T("ui.key.usage_view")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.pick_sess")),
@@ -1303,7 +1450,7 @@ func (m model) View() string {
 		}
 	case tabSessions:
 		keys = []string{
-			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-5", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("a", i18n.T("ui.key.scope_open_hist")),
 			ui.KeyHint("f", i18n.T("ui.key.sess_files")),
@@ -1317,7 +1464,7 @@ func (m model) View() string {
 		}
 	default:
 		keys = []string{
-			ui.KeyHint("tab/1-4", i18n.T("ui.key.tabs")),
+			ui.KeyHint("tab/1-5", i18n.T("ui.key.tabs")),
 			ui.KeyHint("↑↓", i18n.T("ui.key.select")),
 			ui.KeyHint("enter", i18n.T("ui.key.launch")),
 			ui.KeyHint("s", i18n.T("ui.key.set_active")),

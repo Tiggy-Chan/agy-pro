@@ -16,6 +16,7 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/sessions"
 	"github.com/Tiggy-Chan/agy-pro/internal/usage"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"github.com/Tiggy-Chan/agy-pro/internal/webagent"
 )
 
 func fptr(v float64) *float64 { return &v }
@@ -552,5 +553,43 @@ func TestDashboardDualPoolVisualizationAndStrategyToggle(t *testing.T) {
 	m = next.(model)
 	if vault.EffectiveStrategy(v.LoadState()) != vault.StrategyBalanced || !strings.Contains(m.View(), "balanced") {
 		t.Fatalf("expected 'b' to switch strategy to balanced, got state=%q view:\n%s", v.LoadState().Strategy, m.View())
+	}
+}
+
+func TestDashboardWebAITab(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	v := vault.New(filepath.Join(tmp, "pool"))
+	ws := webagent.NewStore(v.StateDir)
+	_ = ws.RecordQuota(&webagent.WebQuota{
+		Account:     "pro@example.com",
+		Plan:        "Google AI Pro",
+		H5Rem:       fptr(86),
+		H5Used:      fptr(14),
+		H5ResetText: "in 2h 10m",
+		D7Rem:       fptr(72),
+		D7Used:      fptr(28),
+		At:          float64(time.Now().Unix()),
+	})
+	_ = ws.UpsertTask(&webagent.DelegateTask{
+		ID:        "web-demo1234",
+		Mode:      "bridge",
+		Model:     "pro",
+		Prompt:    "Audit gateway handlers",
+		Status:    webagent.TaskCompleted,
+		ToolCalls: 3,
+	})
+
+	m := newModel(v, "/usr/bin/true")
+	m.width = 104
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("5")})
+	m = next.(model)
+	if m.tab != tabWeb {
+		t.Fatalf("expected tabWeb=%d, got %d", tabWeb, m.tab)
+	}
+	view := m.View()
+	if !strings.Contains(view, "Pro") || !strings.Contains(view, "pro@example.com") || !strings.Contains(view, "web-demo1234") {
+		t.Fatalf("expected Web AI tab to render multi-account pool and delegated task, got:\n%s", view)
 	}
 }

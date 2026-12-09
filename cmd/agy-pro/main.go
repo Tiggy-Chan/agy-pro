@@ -50,6 +50,7 @@ var validSubcommands = []string{
 	"update",
 	"usage",
 	"use",
+	"web",
 }
 
 // detectNativeAgyVersion queries the local official `agy --version` with a short timeout (~50ms typical).
@@ -117,6 +118,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro ui [--mask]", i18n.T("help.cmd.ui")))
 	b.WriteString(cmdLine("agy-pro status [-r|--reset]", i18n.T("help.cmd.status")))
 	b.WriteString(cmdLine("agy-pro colab [new|run|ssh|stop]", i18n.T("help.cmd.colab")))
+	b.WriteString(cmdLine("agy-pro web [serve|quota|run]", i18n.T("help.cmd.web")))
 	b.WriteString(cmdLine("agy-pro app [status|switch]", i18n.T("help.cmd.app")))
 	b.WriteString(cmdLine("agy-pro plugin <install|status>", i18n.T("help.cmd.plugin")))
 	b.WriteString(cmdLine("agy-pro usage [--today|--7d|--all]", i18n.T("help.cmd.usage")))
@@ -398,7 +400,7 @@ func statusBadge(isActive, ok bool, kind string, q *vault.Quota, reservePct floa
 }
 
 func cmdStatus(v *vault.Vault, args []string) int {
-	var doRefresh, onlyActive, noAutoInit, asJSON, doReset, maskFlag, showColab bool
+	var doRefresh, onlyActive, noAutoInit, asJSON, doReset, maskFlag, showColab, showWeb bool
 	for _, a := range args {
 		switch a {
 		case "-r", "--refresh":
@@ -413,6 +415,8 @@ func cmdStatus(v *vault.Vault, args []string) int {
 			maskFlag = true
 		case "--colab":
 			showColab = true
+		case "--web":
+			showWeb = true
 		case "--json":
 			asJSON = true
 		case "-h", "--help":
@@ -738,6 +742,7 @@ func cmdStatus(v *vault.Vault, args []string) int {
 	}
 	fmt.Println("  " + strings.Join(hints, ui.SDim.Render("  ·  ")))
 	printStatusColabSummary(v, order, active, masked, showColab)
+	printStatusWebSummary(v, masked, showWeb)
 	return 0
 }
 
@@ -2504,6 +2509,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdStatus(v, rest)
 	case "colab":
 		return cmdColab(v, rest)
+	case "web":
+		return cmdWeb(v, rest)
 	case "app":
 		return cmdApp(v, rest)
 	case "mcp":
