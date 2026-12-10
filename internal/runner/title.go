@@ -276,11 +276,45 @@ func (s *TabTitleSync) OnConversationSwitch() {
 	s.contextPct = 0
 }
 
+// claudeMajorVersion extracts the primary major version (e.g. 3, 4, 5) from a
+// lowercased Claude model ID, ignoring dates (e.g. @20250929, -20241022).
+func claudeMajorVersion(low string) int {
+	if idx := strings.Index(low, "claude"); idx >= 0 {
+		low = low[idx:]
+	}
+	base, _, _ := strings.Cut(low, "@")
+	parts := strings.FieldsFunc(base, func(r rune) bool {
+		return r == '-' || r == '.' || r == '_' || r == '/'
+	})
+	for _, p := range parts {
+		if len(p) == 0 || len(p) > 2 {
+			continue
+		}
+		v := 0
+		digits := true
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				digits = false
+				break
+			}
+			v = v*10 + int(p[i]-'0')
+		}
+		if digits && v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 // ContextWindowForModel returns the approximate context window size for common agy models.
+// Claude 5+ (e.g. claude-opus-5-5-high, claude-sonnet-5-5-high) and explicit -1m variants
+// use a 1M context window, whereas legacy Claude <=4 models default to 200K.
 func ContextWindowForModel(model string) int64 {
 	low := strings.ToLower(strings.TrimSpace(model))
 	if strings.Contains(low, "claude") && !strings.Contains(low, "1m") {
-		return 200_000
+		if claudeMajorVersion(low) < 5 {
+			return 200_000
+		}
 	}
 	return 1_000_000
 }

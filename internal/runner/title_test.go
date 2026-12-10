@@ -278,11 +278,24 @@ func TestTabTitleHighContextWatermarkBadge(t *testing.T) {
 		t.Fatalf("expected [82%%] badge, got %q", buf.String())
 	}
 
-	// Claude 200K window: 160K = 80% -> shows [80%]
+	// Legacy Claude <=4 200K window: 160K = 80% -> shows [80%]
 	buf.Reset()
 	s.SetContext(160_000, "claude-opus-4-6")
 	if buf.String() != "\x1b]0;✦ Long Refactor [80%]\x07" {
 		t.Fatalf("expected [80%%] badge for Claude 200K window, got %q", buf.String())
+	}
+
+	// Claude 5.5 1M window (regression: 192K on claude-opus-5-5-high is 19%, MUST NOT show [96%])
+	buf.Reset()
+	s.SetContext(192_358, "claude-opus-5-5-high")
+	if buf.String() != "\x1b]0;✦ Long Refactor\x07" {
+		t.Fatalf("expected badge cleared for 192K on Claude 5.5 1M window, got %q", buf.String())
+	}
+
+	buf.Reset()
+	s.SetContext(820_000, "claude-sonnet-5-5-high")
+	if buf.String() != "\x1b]0;✦ Long Refactor [82%]\x07" {
+		t.Fatalf("expected [82%%] badge for Claude 5.5 1M window, got %q", buf.String())
 	}
 
 	// Post-compaction drop back to 20K clears badge cleanly
@@ -290,5 +303,27 @@ func TestTabTitleHighContextWatermarkBadge(t *testing.T) {
 	s.SetContext(20_000, "gemini-4-neon-xhigh")
 	if buf.String() != "\x1b]0;✦ Long Refactor\x07" {
 		t.Fatalf("expected badge cleared after compaction, got %q", buf.String())
+	}
+}
+
+func TestContextWindowForModel(t *testing.T) {
+	cases := []struct {
+		model string
+		want  int64
+	}{
+		{"gemini-4-neon-xhigh", 1_000_000},
+		{"claude-opus-5-5-high", 1_000_000},
+		{"claude-sonnet-5-5-high", 1_000_000},
+		{"agy-cli/claude-opus-5-5-max", 1_000_000},
+		{"claude-opus-4-6-1m", 1_000_000},
+		{"claude-opus-4-6", 200_000},
+		{"claude-sonnet-4-5@20250929", 200_000},
+		{"claude-3-5-sonnet-20241022", 200_000},
+		{"claude", 200_000},
+	}
+	for _, tc := range cases {
+		if got := ContextWindowForModel(tc.model); got != tc.want {
+			t.Fatalf("ContextWindowForModel(%q) = %d, want %d", tc.model, got, tc.want)
+		}
 	}
 }

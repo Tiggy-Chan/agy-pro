@@ -85,16 +85,27 @@ func AssetName(goos, goarch string) (string, error) {
 	return "", fmt.Errorf("unsupported platform %s/%s", goos, goarch)
 }
 
-// CompareVersions compares two semver strings (with optional leading 'v' and pre-release suffix).
+// CompareVersions compares two version strings (with optional leading 'v', 3+ dot segments, and pre-release suffix).
 // Returns -1 if a < b, 0 if a == b, +1 if a > b.
 func CompareVersions(a, b string) int {
 	pa, preA := parseSemver(a)
 	pb, preB := parseSemver(b)
-	for i := 0; i < 3; i++ {
-		if pa[i] < pb[i] {
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var va, vb int
+		if i < len(pa) {
+			va = pa[i]
+		}
+		if i < len(pb) {
+			vb = pb[i]
+		}
+		if va < vb {
 			return -1
 		}
-		if pa[i] > pb[i] {
+		if va > vb {
 			return 1
 		}
 	}
@@ -111,7 +122,7 @@ func CompareVersions(a, b string) int {
 	return strings.Compare(preA, preB)
 }
 
-func parseSemver(raw string) ([3]int, string) {
+func parseSemver(raw string) ([]int, string) {
 	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
 	var pre string
 	if idx := strings.IndexByte(s, '-'); idx >= 0 {
@@ -119,9 +130,9 @@ func parseSemver(raw string) ([3]int, string) {
 		s = s[:idx]
 	}
 	parts := strings.Split(s, ".")
-	var nums [3]int
-	for i := 0; i < 3 && i < len(parts); i++ {
-		n, _ := strconv.Atoi(parts[i])
+	nums := make([]int, len(parts))
+	for i, p := range parts {
+		n, _ := strconv.Atoi(p)
 		nums[i] = n
 	}
 	return nums, pre

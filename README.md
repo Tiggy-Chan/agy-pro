@@ -107,7 +107,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-*(Tip: set `AGY_PRO_VERSION=v0.1.9` to pin a version, or `AGY_PRO_INSTALL_DIR` to customize the target directory. Re-running the same command upgrades cleanly in place while preserving all accounts and settings.)*
+*(Tip: set `AGY_PRO_VERSION=v0.1.10` to pin a version, or `AGY_PRO_INSTALL_DIR` to customize the target directory. Re-running the same command upgrades cleanly in place while preserving all accounts and settings.)*
 
 <details>
 <summary><strong>Package Managers (Homebrew / Scoop) &amp; Build from Source</strong></summary>

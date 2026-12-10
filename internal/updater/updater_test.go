@@ -34,6 +34,15 @@ func TestCompareVersionsAndAssetName(t *testing.T) {
 	if CompareVersions("v0.10.0", "v0.2.0") <= 0 {
 		t.Fatalf("expected v0.10.0 > v0.2.0")
 	}
+	if CompareVersions("v0.1.9.1", "v0.1.9") <= 0 {
+		t.Fatalf("expected v0.1.9.1 > v0.1.9")
+	}
+	if CompareVersions("v0.1.10", "v0.1.9.1") <= 0 {
+		t.Fatalf("expected v0.1.10 > v0.1.9.1")
+	}
+	if CompareVersions("v0.1.10.0", "v0.1.10") != 0 {
+		t.Fatalf("expected v0.1.10.0 == v0.1.10")
+	}
 
 	if got, err := AssetName("darwin", "arm64"); err != nil || got != "agy-pro-darwin-arm64" {
 		t.Fatalf("unexpected darwin/arm64 asset: %q err=%v", got, err)
