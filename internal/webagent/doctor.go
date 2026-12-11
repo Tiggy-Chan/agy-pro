@@ -26,6 +26,13 @@ type DoctorReport struct {
 
 // RunDoctor executes non-destructive environment & connectivity diagnostics.
 func RunDoctor(ctx context.Context, store *Store, workspace, cdpURL string) *DoctorReport {
+	return RunDoctorWithOptions(ctx, store, workspace, cdpURL, false)
+}
+
+// RunDoctorWithOptions executes environment diagnostics and, when live=true, runs an active
+// read-only DOM contract probe against Gemini Web (login/editor, tools menu items, and /usage
+// 5h+7d parser) inside a temporary ephemeral tab that is closed automatically on exit.
+func RunDoctorWithOptions(ctx context.Context, store *Store, workspace, cdpURL string, live bool) *DoctorReport {
 	if store == nil {
 		store = NewStore("")
 	}
@@ -197,5 +204,286 @@ func RunDoctor(ctx context.Context, store *Store, workspace, cdpURL string) *Doc
 		})
 	}
 
+	if live {
+		rep.Checks = append(rep.Checks, probeLiveDOMContract(ctx, store, normCDP)...)
+	}
+
 	return rep
+}
+
+func probeLiveDOMContract(ctx context.Context, store *Store, cdpURL string) []DoctorCheck {
+	probeCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+
+	activeCDP, _, err := EnsureCDP(probeCtx, store, cdpURL)
+	if err != nil {
+		return []DoctorCheck{{
+			Name:   "dom_live",
+			OK:     false,
+			Detail: err.Error(),
+			Hint:   "sign in once via `agy-pro web login` before running `agy-pro web doctor --live`",
+		}}
+	}
+	store.TouchBrowserActivity()
+	defer store.TouchBrowserActivity()
+
+	target, err := OpenCDPTarget(probeCtx, activeCDP, GeminiAppURLFor(0))
+	if err != nil || target == nil || target.WebSocketDebuggerURL == "" {
+		return []DoctorCheck{{
+			Name:   "dom_live",
+			OK:     false,
+			Detail: fmt.Sprintf("open ephemeral probe tab failed: %v", err),
+		}}
+	}
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer closeCancel()
+		CloseCDPTarget(closeCtx, activeCDP, target.ID)
+	}()
+
+	sess, err := DialCDP(probeCtx, target.WebSocketDebuggerURL)
+	if err != nil {
+		return []DoctorCheck{{
+			Name:   "dom_live",
+			OK:     false,
+			Detail: fmt.Sprintf("dial CDP probe tab: %v", err),
+		}}
+	}
+	defer sess.Close()
+	_, _ = sess.Call(probeCtx, "Page.enable", nil)
+
+	var checks []DoctorCheck
+
+	// 1. Login + prompt editor readiness
+	ready, rErr := waitForGeminiReady(probeCtx, sess, 18*time.Second)
+	if rErr != nil {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_editor",
+			OK:     false,
+			Detail: fmt.Sprintf("prompt editor not detected: %v", rErr),
+			Hint:   "Gemini Web UI may have changed or network timed out",
+		})
+		return checks
+	}
+	if ready.NeedsHuman {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_editor",
+			OK:     false,
+			Warn:   true,
+			Detail: ready.Reason,
+			Hint:   "run `agy-pro web login` to refresh Google session",
+		})
+		return checks
+	}
+	checks = append(checks, DoctorCheck{
+		Name:   "dom_editor",
+		OK:     true,
+		Detail: fmt.Sprintf("signed-in prompt editor ready (%s)", ready.URL),
+	})
+
+	// 1b. Segmented Chat / Task mode toggle check
+	const jsProbeTaskToggle = `(async function() {
+		for (let i = 0; i < 10; i++) {
+			const btns = Array.from(document.querySelectorAll('button.gem-segmented-button-action, button[aria-pressed]')).filter(b => b.offsetParent !== null);
+			const labels = btns.map(b => (b.innerText || '').trim()).filter(Boolean);
+			const taskBtn = btns.find(b => {
+				const t = (b.innerText || '').trim().toLowerCase();
+				return t === '任务' || t === 'task' || t === 'tasks';
+			});
+			const chatBtn = btns.find(b => {
+				const t = (b.innerText || '').trim().toLowerCase();
+				return t === '对话' || t === 'chat';
+			});
+			if (taskBtn) {
+				taskBtn.click();
+				await new Promise(r => setTimeout(r, 300));
+				const pressed = taskBtn.getAttribute('aria-pressed') === 'true';
+				if (chatBtn) {
+					chatBtn.click();
+					await new Promise(r => setTimeout(r, 250));
+				}
+				return { found: true, pressed, labels };
+			}
+			await new Promise(r => setTimeout(r, 250));
+		}
+		return { found: false, pressed: false, labels: [] };
+	})()`
+	var taskToggle struct {
+		Found   bool     `json:"found"`
+		Pressed bool     `json:"pressed"`
+		Labels  []string `json:"labels"`
+	}
+	if err := sess.EvalJSON(probeCtx, jsProbeTaskToggle, &taskToggle); err == nil && taskToggle.Found {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_task",
+			OK:     taskToggle.Pressed,
+			Warn:   !taskToggle.Pressed,
+			Detail: fmt.Sprintf("chat/task toggle ready (%s)", strings.Join(taskToggle.Labels, " / ")),
+		})
+	} else {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_task",
+			OK:     true,
+			Warn:   true,
+			Detail: "Task mode segmented toggle ('任务'/'Task') not shown on this account/UI",
+		})
+	}
+
+	// 2. Non-destructive tools menu probe (top-level + More tools submenu, with brief hydration wait)
+	const jsProbeTools = `(async function() {
+		let openBtn = null;
+		for (let i = 0; i < 12; i++) {
+			const btns = Array.from(document.querySelectorAll('button'));
+			openBtn = btns.find(b => {
+				if (b.offsetParent === null) return false;
+				const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+				const txt = (b.innerText || '').trim().toLowerCase();
+				return aria.includes('上传和工具') || aria.includes('upload and tools') || aria === 'tools' || txt === 'tools' || txt === '工具';
+			});
+			if (openBtn) break;
+			await new Promise(r => setTimeout(r, 300));
+		}
+		if (!openBtn) return { opened: false, items: [] };
+		openBtn.click();
+		await new Promise(r => setTimeout(r, 500));
+		const collect = () => Array.from(document.querySelectorAll('.cdk-overlay-container gem-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="menuitemcheckbox"], .cdk-overlay-container button'))
+			.filter(el => el.offsetParent !== null)
+			.map(el => ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase())
+			.filter(Boolean);
+		const seen = new Set(collect());
+		const moreEl = Array.from(document.querySelectorAll('.cdk-overlay-container gem-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button'))
+			.find(el => {
+				if (el.offsetParent === null) return false;
+				const t = (el.innerText || '').trim().toLowerCase();
+				return t.includes('更多工具') || t.includes('more tools');
+			});
+		if (moreEl) {
+			moreEl.click();
+			await new Promise(r => setTimeout(r, 450));
+			for (const x of collect()) seen.add(x);
+		}
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await new Promise(r => setTimeout(r, 120));
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		return { opened: true, items: Array.from(seen) };
+	})()`
+
+	var toolProbe struct {
+		Opened bool     `json:"opened"`
+		Items  []string `json:"items"`
+	}
+	if err := sess.EvalJSON(probeCtx, jsProbeTools, &toolProbe); err != nil || !toolProbe.Opened {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_tools",
+			OK:     false,
+			Detail: "could not open Gemini Web tools menu ('上传和工具' / 'Tools')",
+			Hint:   "Gemini Web toolbar aria-label/selector may have changed",
+		})
+	} else {
+		type toolSpec struct {
+			name   string
+			labels []string
+		}
+		specs := []toolSpec{
+			{"deep_research", []string{"deep research", "深度研究"}},
+			{"canvas", []string{"canvas", "画布"}},
+			{"image", []string{"制作图片", "生成图片", "create image", "generate image", "imagen"}},
+			{"video", []string{"制作视频", "生成视频", "create video", "generate video", "veo"}},
+			{"music", []string{"制作音乐", "生成音乐", "create music", "generate music", "lyria"}},
+		}
+		var found, missing []string
+		for _, sp := range specs {
+			hit := false
+			for _, item := range toolProbe.Items {
+				for _, w := range sp.labels {
+					if strings.Contains(item, w) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+			}
+			if hit {
+				found = append(found, sp.name)
+			} else {
+				missing = append(missing, sp.name)
+			}
+		}
+		detail := fmt.Sprintf("found: %s", strings.Join(found, ", "))
+		if len(missing) > 0 {
+			detail += fmt.Sprintf(" (not shown: %s)", strings.Join(missing, ", "))
+		}
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_tools",
+			OK:     len(found) >= 2,
+			Warn:   len(found) >= 2 && len(missing) > 0,
+			Detail: detail,
+		})
+	}
+
+	// 3. Usage page 5h + 7d parser contract check (/u/0/usage)
+	usageURL := GeminiUsageURLFor(0)
+	if err := sess.Navigate(probeCtx, usageURL); err != nil {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_usage",
+			OK:     false,
+			Detail: fmt.Sprintf("navigate %s failed: %v", usageURL, err),
+		})
+		return checks
+	}
+	var parsed *WebQuota
+	uDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(uDeadline) {
+		var snap struct {
+			URL  string        `json:"url"`
+			Body string        `json:"body"`
+			Bars []progressDOM `json:"bars"`
+		}
+		const jsReadUsage = `(function(){
+			const bars = Array.from(document.querySelectorAll('[role="progressbar"], mat-progress-bar')).map(el => ({
+				label: (el.getAttribute('aria-label') || (el.parentElement ? el.parentElement.innerText : '') || '').slice(0, 120),
+				value_now: parseFloat(el.getAttribute('aria-valuenow') || 'NaN'),
+				value_max: parseFloat(el.getAttribute('aria-valuemax') || '100'),
+				has_value: el.hasAttribute('aria-valuenow')
+			}));
+			return { url: location.href || '', body: document.body ? document.body.innerText : '', bars };
+		})()`
+		if e := sess.EvalJSON(probeCtx, jsReadUsage, &snap); e == nil && looksLikeLoadedUsagePage(snap.Body, snap.Bars) {
+			parsed = ParseUsagePageText(snap.Body, snap.URL, "", snap.Bars, nowUnix())
+			break
+		}
+		time.Sleep(450 * time.Millisecond)
+	}
+	if parsed == nil {
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_usage",
+			OK:     false,
+			Detail: "timed out waiting for /u/0/usage quota page to render",
+		})
+	} else {
+		has5h := parsed.H5Rem != nil
+		has7d := parsed.D7Rem != nil
+		h5Str, d7Str := "missing", "missing"
+		if has5h {
+			h5Str = fmt.Sprintf("%.0f%%", *parsed.H5Rem)
+		}
+		if has7d {
+			d7Str = fmt.Sprintf("%.0f%%", *parsed.D7Rem)
+		}
+		checks = append(checks, DoctorCheck{
+			Name:   "dom_usage",
+			OK:     has5h || has7d,
+			Warn:   !(has5h && has7d),
+			Detail: fmt.Sprintf("plan=%s · 5h_rem=%s · 7d_rem=%s", parsed.Plan, h5Str, d7Str),
+			Hint: func() string {
+				if !(has5h && has7d) {
+					return "one quota window label did not match; inspect `agy-pro web status --json` raw_excerpt"
+				}
+				return ""
+			}(),
+		})
+	}
+	return checks
 }

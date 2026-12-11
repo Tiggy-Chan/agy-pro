@@ -515,18 +515,39 @@ func (t *Toolkit) toolCodeSearch(ctx context.Context, rawArgs json.RawMessage) (
 }
 
 func (t *Toolkit) toolBatchRead(rawArgs json.RawMessage) (ToolResult, string) {
-	var args struct {
-		Files []struct {
-			Path      string `json:"path"`
-			StartLine int    `json:"start_line"`
-			EndLine   int    `json:"end_line"`
-		} `json:"files"`
+	type fileSpec struct {
+		Path      string `json:"path"`
+		StartLine int    `json:"start_line"`
+		EndLine   int    `json:"end_line"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil || len(args.Files) == 0 {
+	var rawObj struct {
+		Files []json.RawMessage `json:"files"`
+		Paths []json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(rawArgs, &rawObj); err != nil {
 		return mkToolErr("files array is required"), "invalid args"
 	}
-	if len(args.Files) > 20 {
-		args.Files = args.Files[:20]
+	items := rawObj.Files
+	if len(items) == 0 {
+		items = rawObj.Paths
+	}
+	files := make([]fileSpec, 0, len(items))
+	for _, it := range items {
+		var sp fileSpec
+		if json.Unmarshal(it, &sp) == nil && strings.TrimSpace(sp.Path) != "" {
+			files = append(files, sp)
+			continue
+		}
+		var plain string
+		if json.Unmarshal(it, &plain) == nil && strings.TrimSpace(plain) != "" {
+			files = append(files, fileSpec{Path: plain})
+		}
+	}
+	if len(files) == 0 {
+		return mkToolErr("files array is required"), "invalid args"
+	}
+	if len(files) > 20 {
+		files = files[:20]
 	}
 
 	type readSliceOut struct {
@@ -538,12 +559,12 @@ func (t *Toolkit) toolBatchRead(rawArgs json.RawMessage) (ToolResult, string) {
 		Error      string `json:"error,omitempty"`
 	}
 
-	results := make([]readSliceOut, 0, len(args.Files))
+	results := make([]readSliceOut, 0, len(files))
 	var sb strings.Builder
 	totalBytes := 0
 	truncatedBudget := false
 
-	for _, f := range args.Files {
+	for _, f := range files {
 		abs, rel, err := t.ws.ResolvePath(f.Path, false)
 		if err != nil {
 			results = append(results, readSliceOut{Path: f.Path, Error: err.Error()})
@@ -605,7 +626,7 @@ func (t *Toolkit) toolBatchRead(rawArgs json.RawMessage) (ToolResult, string) {
 	return mkToolOK(sb.String(), map[string]any{
 		"files":     results,
 		"truncated": truncatedBudget,
-	}), fmt.Sprintf("%d slice(s), %dB", len(args.Files), totalBytes)
+	}), fmt.Sprintf("%d slice(s), %dB", len(files), totalBytes)
 }
 
 func (t *Toolkit) toolGitDiff(ctx context.Context, rawArgs json.RawMessage) (ToolResult, string) {

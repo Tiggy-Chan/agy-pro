@@ -57,6 +57,7 @@
   "usage.cli.hint_export": "export report",
   "usage.cli.hint_dim": "by project / account",
   "usage.cli.exported": "Exported usage report to %s (%s · est. %s)",
+  "usage.health.label": "Health      ",
   "usage.cli.no_account_dispatch": "No local seamless proxy dispatch records found in this window yet.",
 
   "ui.launch_err": "failed to start dashboard: %v",
@@ -313,6 +314,7 @@
   "doctor.schema_drift": "upstream schema changed (%s)",
   "doctor.schema_missing_cols": "missing columns: %s",
   "doctor.disk": "Disk usage  ",
+  "doctor.chrome": "CLI /browser",
   "doctor.pool_empty": "pool is empty (run `agy-pro auth login`)",
 
   "clean.usage": "Usage: agy-pro clean [--desktop | --cli | --all-surfaces] [--apply] [--json]  (read-only dry-run audit by default)",
@@ -374,6 +376,8 @@
   "run.failover_no_conv": "No persisted local session file found to safely resume. Switched active account; run %s to pick your conversation.",
   "run.first_run_init": "Initialized default Auto-compact=%s (zero dotfiles modified)",
   "run.seamless_start_err": "failed to start seamless proxy (%v); falling back to standard zero-proxy failover",
+  "run.gemini_exhausted_claude_ok": "Gemini quota exhausted (%s); Claude/GPT quota is still available, continuing with %s",
+  "run.all_exhausted_continue": "%s; launching anyway with %s (you can still create/open conversations, inspect history, or switch models)",
 
   "runner.resume_prompt": "continue",
   "notify.default_session": "Active Session",
@@ -382,6 +386,9 @@
   "notify.failover_title": "agy-pro · Auto-Switched Account",
   "notify.waiting_title": "agy-pro · Action Needed",
   "notify.waiting_body": "⏸ %s is waiting for your input or approval",
+  "notify.web_done_title": "agy-pro · Gemini Web Task Completed",
+  "notify.web_human_title": "agy-pro · Gemini Web Action Needed",
+  "notify.web_fail_title": "agy-pro · Gemini Web Task Failed",
 
   "quota.err.no_lines": "no quota lines returned",
   "quota.err.parse_failed": "failed to parse quota response",
@@ -514,6 +521,7 @@
   "plugin.uninstalled": "Removed agy-pro plugin from %s",
 
   "help.cmd.web": "Gemini Web Pro bridge, DevMode MCP gateway, live web quota & subagent delegation",
+  "help.cmd.chrome": "Check or launch Chrome v144+ remote debugging for native `/browser`",
   "web.help.tagline": "Zero-dependency Gemini Web Pro multi-account pool, Tool-Bridge & optional DevMode daemon",
   "web.help.commands": "Web AI Commands",
   "web.help.cmd.login": "Sign in once (or --add another Google AI Pro account); runs headless afterwards",
@@ -525,6 +533,10 @@
   "web.help.cmd.use": "Select preferred Gemini Web account (email substring or u:N)",
   "web.help.cmd.policy": "Set Antigravity auto-delegation policy (balanced|aggressive|quota-guard|manual)",
   "web.help.cmd.run": "Delegate task to Gemini Web pool (auto-picks highest tier/quota + failover)",
+  "web.help.cmd.research": "Run native Deep Research (auto-confirms plan, extracts citations, --save/--async)",
+  "web.help.cmd.task": "Switch to Gemini Web Task Mode ('Task' toggle) for multi-step autonomous runs",
+  "web.help.cmd.media_gen": "Generate Veo video or Lyria music via Gemini Web and download locally",
+  "web.help.cmd.native": "Canvas artifact extraction, native file/media analysis, @YouTube/@Drive, Gems (--continue)",
   "web.help.cmd.workspace": "Hot-swap locked workspace directory on a running gateway (zero restart)",
   "web.help.cmd.tasks": "List or inspect delegated Gemini Web tasks and compact reports",
   "web.help.cmd.rollback": "Atomically roll back the latest Gemini Web safe_patch snapshot",

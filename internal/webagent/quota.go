@@ -264,11 +264,12 @@ func ProbeWebQuota(ctx context.Context, opts QuotaProbeOptions) (*WebQuota, erro
 }
 
 func waitForUsageSnapshot(ctx context.Context, sess *CDPSession, expectedSlot int, firstLoad bool) (usageDOMSnapshot, bool) {
-	waitDur := 7 * time.Second
+	waitDur := 8 * time.Second
 	if firstLoad {
 		waitDur = 12 * time.Second
 	}
-	deadline := time.Now().Add(waitDur)
+	started := time.Now()
+	deadline := started.Add(waitDur)
 	var snap usageDOMSnapshot
 	for time.Now().Before(deadline) {
 		if err := sess.EvalJSON(ctx, jsExtractUsagePage, &snap); err == nil {
@@ -276,10 +277,13 @@ func waitForUsageSnapshot(ctx context.Context, sess *CDPSession, expectedSlot in
 			if isHumanGateURL(lowURL) || isHumanGateText(snap.BodyText) {
 				return snap, true
 			}
+			// Allow a brief grace period after Page.navigate so the previous /u/0/usage document
+			// has time to unload before declaring out-of-range wrap-around on slot > 0.
 			if expectedSlot > 0 && redirectedToLowerSlot(lowURL, expectedSlot) {
-				return snap, true
-			}
-			if looksLikeLoadedUsagePage(snap.BodyText, snap.ProgressHints) {
+				if time.Since(started) >= 1500*time.Millisecond {
+					return snap, true
+				}
+			} else if looksLikeLoadedUsagePage(snap.BodyText, snap.ProgressHints) {
 				return snap, true
 			}
 		}
@@ -311,8 +315,13 @@ func redirectedToLowerSlot(lowURL string, requestedSlot int) bool {
 }
 
 func looksLikeLoadedUsagePage(body string, hints []progressDOM) bool {
-	if len(hints) > 0 && len(strings.TrimSpace(body)) > 40 {
-		return true
+	if len(strings.TrimSpace(body)) > 40 {
+		for _, h := range hints {
+			// Ignore indeterminate loading spinners/bars (e.g. mat-progress-bar with no value/width).
+			if h.HasValue || h.HasWidth {
+				return true
+			}
+		}
 	}
 	low := strings.ToLower(body)
 	return (strings.Contains(low, "usage") || strings.Contains(body, "用量") || strings.Contains(body, "限额")) &&
@@ -584,7 +593,8 @@ func classifyQuotaWindow(line string) (win string, label string) {
 	low := strings.ToLower(line)
 	switch {
 	case strings.Contains(low, "5-hour") || strings.Contains(low, "5 hour") || strings.Contains(low, "five hour") ||
-		strings.Contains(low, "current window") || strings.Contains(line, "5 小时") || strings.Contains(line, "5小时") || strings.Contains(line, "当前窗口"):
+		strings.Contains(low, "current window") || strings.Contains(low, "current usage") ||
+		strings.Contains(line, "5 小时") || strings.Contains(line, "5小时") || strings.Contains(line, "当前窗口") || strings.Contains(line, "当前用量"):
 		return "5h", "5-Hour Window"
 	case strings.Contains(low, "weekly") || strings.Contains(low, "7-day") || strings.Contains(low, "7 day") ||
 		strings.Contains(line, "每周") || strings.Contains(line, "周限额") || strings.Contains(line, "本周"):

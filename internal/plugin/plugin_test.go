@@ -141,6 +141,11 @@ func TestPluginWebDelegationPolicyRulesAndSync(t *testing.T) {
 	if err != nil || !strings.Contains(string(skillRaw), "Decision Matrix") || !strings.Contains(string(skillRaw), "Stay Native") {
 		t.Fatalf("expected decision matrix in agy-pro-web-agent SKILL.md: err=%v", err)
 	}
+	for _, kw := range []string{"gemini_web_video", "gemini_web_music", "gemini_web_canvas", "gemini_web_workspace", "continue_task"} {
+		if !strings.Contains(string(skillRaw), kw) {
+			t.Fatalf("expected %q in agy-pro-web-agent SKILL.md", kw)
+		}
+	}
 
 	for _, pol := range []string{"aggressive", "quota-guard", "manual", "balanced"} {
 		synced, err := SyncWebPolicyRule(dir, pol)

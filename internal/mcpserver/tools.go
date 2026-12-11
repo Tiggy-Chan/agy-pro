@@ -310,6 +310,16 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return s.toolGeminiWebAnalyzeMedia(ctx, rawArgs), false
 	case "gemini_web_image":
 		return s.toolGeminiWebImage(ctx, rawArgs), false
+	case "gemini_web_video":
+		return s.toolGeminiWebVideo(ctx, rawArgs), false
+	case "gemini_web_music":
+		return s.toolGeminiWebMusic(ctx, rawArgs), false
+	case "gemini_web_canvas":
+		return s.toolGeminiWebCanvas(ctx, rawArgs), false
+	case "gemini_web_workspace":
+		return s.toolGeminiWebWorkspace(ctx, rawArgs), false
+	case "gemini_web_task":
+		return s.toolGeminiWebTask(ctx, rawArgs), false
 	default:
 		return callToolResult{}, true
 	}

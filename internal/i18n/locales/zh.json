@@ -57,6 +57,7 @@
   "usage.cli.hint_export": "导出报表",
   "usage.cli.hint_dim": "按项目/按账号",
   "usage.cli.exported": "已导出用量报表至 %s（%s · 估算等值 %s）",
+  "usage.health.label": "上下文体检  ",
   "usage.cli.no_account_dispatch": "该时间段内暂无本地无感代理分流记录。",
 
   "ui.launch_err": "无法启动交互面板: %v",
@@ -313,6 +314,7 @@
   "doctor.schema_drift": "上游结构变化 (%s)",
   "doctor.schema_missing_cols": "缺少列: %s",
   "doctor.disk": "本地占盘    ",
+  "doctor.chrome": "CLI 浏览器  ",
   "doctor.pool_empty": "号池为空（请运行 agy-pro auth login）",
 
   "clean.usage": "用法: agy-pro clean [--desktop | --cli | --all-surfaces] [--apply] [--json]  （默认只读审计，不删除任何文件）",
@@ -374,6 +376,8 @@
   "run.failover_no_conv": "未定位到可安全续接的本地会话文件，已切至新主号并停止自动续跑（避免误开空对话）。请运行 %s 选择原会话继续。",
   "run.first_run_init": "首次启动已初始化默认配置 Auto-compact=%s（零 dotfiles 修改）",
   "run.seamless_start_err": "无法启动本地静默代理（%v），已自动回退为标准零中转切号模式",
+  "run.gemini_exhausted_claude_ok": "Gemini 额度已耗尽（%s）；检测到 Claude/GPT 仍有可用额度，已切换至 %s 继续启动",
+  "run.all_exhausted_continue": "%s；仍使用 %s 继续启动（可正常新建/打开对话、查看历史或切换模型）",
 
   "runner.resume_prompt": "continue",
   "notify.default_session": "当前会话",
@@ -382,6 +386,9 @@
   "notify.failover_title": "agy-pro · 已自动切号续跑",
   "notify.waiting_title": "agy-pro · 等待你确认",
   "notify.waiting_body": "⏸ %s 正在等你回复或审批",
+  "notify.web_done_title": "agy-pro · Gemini Web 任务完成",
+  "notify.web_human_title": "agy-pro · Gemini Web 需要操作",
+  "notify.web_fail_title": "agy-pro · Gemini Web 任务失败",
 
   "quota.err.no_lines": "未返回额度行",
   "quota.err.parse_failed": "额度响应解析失败",
@@ -514,6 +521,7 @@
   "plugin.uninstalled": "已卸载 agy-pro 插件: %s",
 
   "help.cmd.web": "Gemini 网页端 Pro 桥接、DevMode MCP 网关、实时网页额度与子代理委派",
+  "help.cmd.chrome": "检测或一键拉起 Chrome v144+ 远程调试，零摩擦启用 `/browser`",
   "web.help.tagline": "零依赖 Gemini 网页端 Pro 多账号池、本地 Tool-Bridge 与可选 DevMode 后台守护",
   "web.help.commands": "Web AI 子命令",
   "web.help.cmd.login": "首次登录（加 --add 连续添加多个 Pro 号）；之后全程后台无头静默运行",
@@ -525,6 +533,10 @@
   "web.help.cmd.use": "切换首选 Gemini 网页端账号（邮箱关键字或 u:N）",
   "web.help.cmd.policy": "设置自动分流到网页端额度的策略档位（balanced|aggressive|quota-guard|manual）",
   "web.help.cmd.run": "向网页端订阅号池委派任务（按 Ultra 20x/5x/Pro 与剩余额度自动选号 + 限流切号）",
+  "web.help.cmd.research": "调用原生 Deep Research（自动确认计划、提取引用来源，支持 --save/--async）",
+  "web.help.cmd.task": "切入 Gemini 网页端「任务模式」（多步自主任务执行，支持 --file/--save/--async）",
+  "web.help.cmd.media_gen": "调用网页端 Veo 生成视频或 Lyria 生成音乐并自动下载到本地",
+  "web.help.cmd.native": "Canvas 产物提取、原生音视频/PDF 分析、@YouTube/@Drive 与自定义 Gem（支持 --continue 续聊）",
   "web.help.cmd.workspace": "零重启热切换运行中网关锁定的本地项目目录",
   "web.help.cmd.tasks": "查看所有网页端委派任务状态与精简执行报告",
   "web.help.cmd.rollback": "一键原子回滚网页端 AI 最近一次 safe_patch 文件修改",

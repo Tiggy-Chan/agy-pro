@@ -18,6 +18,8 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("AGY_PRO_CTRL_URL", "")
+	t.Setenv("AGY_PRO_SEAMLESS_ACTIVE_PROXY", "")
 
 	v := vault.New(filepath.Join(tmp, "pool"))
 	for _, em := range []string{"alice@example.com", "bob@example.com"} {
@@ -83,6 +85,11 @@ func TestMCPInitializeResourcesToolsAndSwitch(t *testing.T) {
 	if !strings.Contains(string(toolsRaw), "com.google.antigravity/ui") || !strings.Contains(string(toolsRaw), "web_agent_run") || !strings.Contains(string(toolsRaw), "get_web_quota") {
 		t.Fatalf("tools/list missing Antigravity UI or Web AI tools: %s", string(toolsRaw))
 	}
+	for _, wantTool := range []string{"gemini_web_task", "gemini_web_deep_research", "gemini_web_video", "gemini_web_music", "gemini_web_canvas", "gemini_web_workspace", "gemini_web_analyze_media"} {
+		if !strings.Contains(string(toolsRaw), wantTool) {
+			t.Fatalf("tools/list missing expected Gemini Web tool %q", wantTool)
+		}
+	}
 	// 5. open_dashboard returns pool + colab + usage + web structured content
 	dashRaw, _ := json.Marshal(byID[5]["result"])
 	if !strings.Contains(string(dashRaw), `"pool"`) || !strings.Contains(string(dashRaw), `"colab"`) || !strings.Contains(string(dashRaw), `"usage"`) || !strings.Contains(string(dashRaw), `"web"`) {
@@ -130,6 +137,8 @@ func TestMCPLiveDesktopLockAndUnpin(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("AGY_PRO_CTRL_URL", "")
+	t.Setenv("AGY_PRO_SEAMLESS_ACTIVE_PROXY", "")
 	t.Setenv(vault.CtrlURLEnvKey, "")
 	t.Setenv(vault.CtrlTokenEnvKey, "")
 

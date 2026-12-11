@@ -245,3 +245,43 @@ func TestCostEstimationCustomWindowsDispatchAndExports(t *testing.T) {
 		t.Fatalf("csv export unexpected (err=%v):\n%s", err, csvOut)
 	}
 }
+
+func TestContextHealthAndMediaDetection(t *testing.T) {
+	tmp := t.TempDir()
+	convDir := filepath.Join(tmp, "conversations")
+	brainDir := filepath.Join(tmp, "brain")
+	_ = os.MkdirAll(convDir, 0o700)
+	convID := "33333333-0000-4000-8000-000000000003"
+	_ = os.MkdirAll(filepath.Join(brainDir, convID, ".user_uploaded"), 0o700)
+	_ = os.WriteFile(filepath.Join(brainDir, convID, ".user_uploaded", "shot.png"), []byte("png"), 0o600)
+
+	now := time.Now()
+	db, err := sql.Open("sqlite", filepath.Join(convDir, convID+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);`)
+	_, _ = db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);`)
+	_, _ = db.Exec(`INSERT INTO steps VALUES (1, ?), (2, ?)`, buildStepMeta(now.Unix()-60), buildStepMeta(now.Unix()-30))
+	// Turn 1: 200k ctx, 90% cache hit; Turn 2: 320k ctx, 10% cache hit (cache miss!)
+	_, _ = db.Exec(`INSERT INTO gen_metadata VALUES (0, ?), (1, ?)`,
+		buildGenMeta(1, "gemini-4-neon", 20000, 500, 0, 180000, 100),
+		buildGenMeta(2, "gemini-4-neon", 288000, 800, 0, 32000, 100),
+	)
+	_ = db.Close()
+
+	rep := NewScanner(convDir, filepath.Join(tmp, "none.db")).Scan(RangeToday, now)
+	if rep.Health.PeakContext != 320000 || rep.Health.Calls150k != 2 || rep.Health.Calls300k != 1 {
+		t.Fatalf("unexpected context health counts: %+v", rep.Health)
+	}
+	if rep.Health.CacheMissCalls != 1 {
+		t.Fatalf("expected 1 cache miss call, got %d", rep.Health.CacheMissCalls)
+	}
+	if rep.Health.MediaHighCtxConvs != 1 || rep.Health.MediaHighCtxCalls != 2 {
+		t.Fatalf("expected media>=180k 2 calls / 1 conv, got %+v", rep.Health)
+	}
+	md := FormatReportMarkdown(rep, nil, "CLI", false)
+	if !strings.Contains(md, "Context & Cache Health") {
+		t.Fatalf("expected Context & Cache Health line in markdown export:\n%s", md)
+	}
+}

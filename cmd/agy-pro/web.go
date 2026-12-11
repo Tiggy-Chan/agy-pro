@@ -29,6 +29,10 @@ func renderWebHelp() string {
 	b.WriteString(cmdLine("agy-pro web login [--add]", i18n.T("web.help.cmd.login")))
 	b.WriteString(cmdLine("agy-pro web quota [-r|--cached]", i18n.T("web.help.cmd.quota")))
 	b.WriteString(cmdLine("agy-pro web run \"<prompt>\" [opts]", i18n.T("web.help.cmd.run")))
+	b.WriteString(cmdLine("agy-pro web research \"<topic>\"", i18n.T("web.help.cmd.research")))
+	b.WriteString(cmdLine("agy-pro web task \"<goal>\"", i18n.T("web.help.cmd.task")))
+	b.WriteString(cmdLine("agy-pro web video|music \"<prompt>\"", i18n.T("web.help.cmd.media_gen")))
+	b.WriteString(cmdLine("agy-pro web canvas|ask \"<prompt>\"", i18n.T("web.help.cmd.native")))
 	b.WriteString(cmdLine("agy-pro web use <email|u:N>", i18n.T("web.help.cmd.use")))
 	b.WriteString(cmdLine("agy-pro web policy <mode>", i18n.T("web.help.cmd.policy")))
 	b.WriteString(cmdLine("agy-pro web [status] [--json]", i18n.T("web.help.cmd.status")))
@@ -73,14 +77,26 @@ func cmdWeb(v *vault.Vault, args []string) int {
 		return cmdWebPolicy(v, rest)
 	case "run", "delegate":
 		return cmdWebRun(v, rest)
-	case "ask", "native":
-		return cmdWebNative(v, "", rest)
+	case "ask", "native", "chat":
+		return cmdWebNative(v, "", nil, rest)
+	case "task", "agent-task":
+		return cmdWebNative(v, "task", nil, rest)
 	case "research", "deep-research":
-		return cmdWebNative(v, "deep_research", rest)
+		return cmdWebNative(v, "deep_research", nil, rest)
+	case "video", "veo":
+		return cmdWebNative(v, "video", nil, rest)
+	case "music", "lyria":
+		return cmdWebNative(v, "music", nil, rest)
+	case "canvas":
+		return cmdWebNative(v, "canvas", nil, rest)
 	case "image", "img":
-		return cmdWebNative(v, "image", rest)
+		return cmdWebNative(v, "image", nil, rest)
 	case "media":
-		return cmdWebNative(v, "", rest)
+		return cmdWebNative(v, "", nil, rest)
+	case "yt", "youtube":
+		return cmdWebNative(v, "", []string{"youtube"}, rest)
+	case "ext", "extensions":
+		return cmdWebNative(v, "", []string{"workspace"}, rest)
 	case "workspace", "ws", "root":
 		return cmdWebWorkspace(v, rest)
 	case "tasks", "ps":
@@ -557,19 +573,21 @@ func cmdWebPolicy(v *vault.Vault, args []string) int {
 	return 0
 }
 
-func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
+func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args []string) int {
 	var promptParts []string
 	var files []string
-	var account, model, saveTo, outputPath, cdpURL string
+	exts := append([]string(nil), defaultExts...)
+	var account, model, saveTo, outputPath, cdpURL, continueRef, gem string
 	tool := defaultTool
 	timeoutSec := 0
 	asJSON := false
+	asyncMode := false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("Usage: agy-pro web ask|research|image|media \"<prompt>\" [--file <path>]... [--tool deep_research|image|canvas|search] [--model pro|thinking|fast] [--account <email|u:N>] [--save <md>] [--out <img_path>] [--timeout <sec>] [--json]")
+			fmt.Println(`Usage: agy-pro web ask|task|research|video|music|canvas|image|media|yt "<prompt>" [--file <path>]... [--tool task|deep_research|video|music|canvas|image] [--ext youtube,drive,gmail,...] [--gem <id|url>] [--continue <task_id|url>] [--model pro|thinking|fast] [--account <email|u:N>] [--save <path>] [--out <media_path>] [--async] [--timeout <sec>] [--json]`)
 			return 0
 		case (a == "--file" || a == "-f" || a == "--attach") && i+1 < len(args):
 			files = append(files, args[i+1])
@@ -581,6 +599,29 @@ func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
 			i++
 		case strings.HasPrefix(a, "--tool="):
 			tool = strings.TrimPrefix(a, "--tool=")
+		case a == "--ext" && i+1 < len(args):
+			for _, part := range strings.Split(args[i+1], ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					exts = append(exts, p)
+				}
+			}
+			i++
+		case strings.HasPrefix(a, "--ext="):
+			for _, part := range strings.Split(strings.TrimPrefix(a, "--ext="), ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					exts = append(exts, p)
+				}
+			}
+		case a == "--gem" && i+1 < len(args):
+			gem = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--gem="):
+			gem = strings.TrimPrefix(a, "--gem=")
+		case (a == "--continue" || a == "-c") && i+1 < len(args):
+			continueRef = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--continue="):
+			continueRef = strings.TrimPrefix(a, "--continue=")
 		case a == "--model" && i+1 < len(args):
 			model = args[i+1]
 			i++
@@ -605,6 +646,8 @@ func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
 				timeoutSec = n
 			}
 			i++
+		case a == "--async":
+			asyncMode = true
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -625,18 +668,53 @@ func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
 	if timeoutSec > 0 {
 		timeout = time.Duration(timeoutSec) * time.Second
 	}
+	var chatURL, continueTask string
+	if strings.HasPrefix(continueRef, "http://") || strings.HasPrefix(continueRef, "https://") {
+		chatURL = continueRef
+	} else {
+		continueTask = continueRef
+	}
+
 	store := webagent.NewStore(v.StateDir)
-	res, err := webagent.RunNative(context.Background(), store, webagent.NativeRequest{
-		Prompt:     prompt,
-		Files:      files,
-		Tool:       webagent.NormalizeNativeTool(tool),
-		Model:      model,
-		Account:    account,
-		SaveTo:     saveTo,
-		OutputPath: outputPath,
-		Timeout:    timeout,
-		CDPURL:     cdpURL,
-	})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	wait := !asyncMode
+	req := webagent.NativeRequest{
+		Prompt:       prompt,
+		Files:        files,
+		Tool:         webagent.NormalizeNativeTool(tool),
+		Extensions:   exts,
+		Gem:          gem,
+		Model:        model,
+		Account:      account,
+		ChatURL:      chatURL,
+		ContinueTask: continueTask,
+		SaveTo:       saveTo,
+		OutputPath:   outputPath,
+		Wait:         &wait,
+		Timeout:      timeout,
+		CDPURL:       cdpURL,
+	}
+
+	if asyncMode {
+		orch := webagent.NewOrchestrator(store)
+		_, task, err := orch.StartNative(ctx, req)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+			return 1
+		}
+		if asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(task)
+			return 0
+		}
+		fmt.Printf("%s %s (%s · mode=%s)\n", ui.SGoodB.Render("✓"), task.ID, i18n.T("web.run.async_started"), task.Mode)
+		return 0
+	}
+
+	res, err := webagent.RunNative(ctx, store, req)
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -654,21 +732,36 @@ func cmdWebNative(v *vault.Vault, defaultTool string, args []string) int {
 	if acct == "" {
 		acct = fmt.Sprintf("u:%d", res.AuthUser)
 	}
-	fmt.Printf("%s Gemini Web [%s] (%s · %.1fs)\n", ui.SGoodB.Render("✓"), func() string {
+	fmt.Printf("%s Gemini Web [%s] (%s · %s · %.1fs)\n", ui.SGoodB.Render("✓"), func() string {
 		if res.Tool == "" {
 			return "ask"
 		}
 		return res.Tool
-	}(), acct, float64(res.DurationMs)/1000.0)
-	if len(res.SavedImages) > 0 {
-		for _, img := range res.SavedImages {
-			fmt.Printf("  image: %s\n", img)
-		}
+	}(), res.TaskID, acct, float64(res.DurationMs)/1000.0)
+	if res.PageURL != "" {
+		fmt.Printf("  chat:  %s\n", ui.SDim.Render(res.PageURL))
+	}
+	if res.CanvasTitle != "" {
+		fmt.Printf("  canvas: %s\n", ui.SBold.Render(res.CanvasTitle))
+	}
+	for _, vid := range res.SavedVideos {
+		fmt.Printf("  video: %s\n", vid)
+	}
+	for _, aud := range res.SavedAudio {
+		fmt.Printf("  audio: %s\n", aud)
+	}
+	for _, img := range res.SavedImages {
+		fmt.Printf("  image: %s\n", img)
 	}
 	if res.SavedTo != "" {
 		fmt.Printf("  saved: %s\n", res.SavedTo)
 	}
-	if res.Reply != "" {
+	if len(res.Sources) > 0 {
+		fmt.Printf("  sources: %d link(s)\n", len(res.Sources))
+	}
+	if res.CanvasContent != "" {
+		fmt.Printf("\n%s\n", res.CanvasContent)
+	} else if res.Reply != "" {
 		fmt.Printf("\n%s\n", res.Reply)
 	}
 	return 0
@@ -962,9 +1055,40 @@ func cmdWebTasks(v *vault.Vault, args []string) int {
 			return 0
 		}
 		fmt.Printf("%s [%s] acct=%s mode=%s model=%s tools=%d\n", ui.SBold.Render(t.ID), t.Status, t.Account, t.Mode, t.Model, t.ToolCalls)
-		fmt.Printf("Workspace: %s\nPrompt:    %s\n", t.Workspace, t.Prompt)
+		if t.Workspace != "" {
+			fmt.Printf("Workspace: %s\n", t.Workspace)
+		}
+		fmt.Printf("Prompt:    %s\n", t.Prompt)
+		if t.PageURL != "" {
+			fmt.Printf("Chat URL:  %s\n", ui.SDim.Render(t.PageURL))
+		}
+		if t.CanvasTitle != "" {
+			fmt.Printf("Canvas:    %s\n", ui.SBold.Render(t.CanvasTitle))
+		}
+		for _, vPath := range t.SavedVideos {
+			fmt.Printf("Video:     %s\n", vPath)
+		}
+		for _, aPath := range t.SavedAudio {
+			fmt.Printf("Audio:     %s\n", aPath)
+		}
+		for _, iPath := range t.SavedImages {
+			fmt.Printf("Image:     %s\n", iPath)
+		}
+		if t.SavedTo != "" {
+			fmt.Printf("Saved:     %s\n", t.SavedTo)
+		}
+		if len(t.Sources) > 0 {
+			fmt.Printf("Sources (%d):\n", len(t.Sources))
+			for _, s := range t.Sources {
+				fmt.Printf("  - %s\n", s)
+			}
+		}
 		if t.Report != nil && t.Report.Summary != "" {
 			fmt.Printf("\n%s\n", t.Report.Summary)
+		} else if t.ReplyExcerpt != "" {
+			fmt.Printf("\n%s\n", t.ReplyExcerpt)
+		} else if t.NeedsHumanReason != "" {
+			fmt.Printf("\nNeeds human: %s\n", t.NeedsHumanReason)
 		} else if t.Error != "" {
 			fmt.Printf("\nError: %s\n", t.Error)
 		}
@@ -984,7 +1108,13 @@ func cmdWebTasks(v *vault.Vault, args []string) int {
 	}
 	for i := len(tasks) - 1; i >= 0 && i >= len(tasks)-15; i-- {
 		t := tasks[i]
-		fmt.Printf("  %s  %-11s  %-7s  tools=%-2d  %s\n", ui.SAccent.Render(t.ID), string(t.Status), t.Mode, t.ToolCalls, ui.Truncate(t.Prompt, 54))
+		badge := webagent.FormatTaskArtifactBadges(t)
+		fmt.Printf("  %s  %-11s  %-14s  %-12s  %s\n",
+			ui.SAccent.Render(t.ID),
+			string(t.Status),
+			ui.Truncate(t.Mode, 14),
+			ui.SDim.Render(ui.Truncate(badge, 12)),
+			ui.Truncate(t.Prompt, 48))
 	}
 	return 0
 }
@@ -1013,13 +1143,15 @@ func cmdWebRollback(v *vault.Vault, args []string) int {
 
 func cmdWebDoctor(v *vault.Vault, args []string) int {
 	var rootDir, cdpURL string
-	var asJSON bool
+	var asJSON, live bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("Usage: agy-pro web doctor [--root <dir>] [--cdp-url <url>] [--json]")
+			fmt.Println("Usage: agy-pro web doctor [--live] [--root <dir>] [--cdp-url <url>] [--json]")
 			return 0
+		case a == "--live":
+			live = true
 		case (a == "--root" || a == "-C") && i+1 < len(args):
 			rootDir = args[i+1]
 			i++
@@ -1031,7 +1163,13 @@ func cmdWebDoctor(v *vault.Vault, args []string) int {
 		}
 	}
 	store := webagent.NewStore(v.StateDir)
-	rep := webagent.RunDoctor(context.Background(), store, rootDir, cdpURL)
+	if live && !asJSON {
+		ui.StderrProgress("Running live Gemini Web DOM contract probe...", false)
+	}
+	rep := webagent.RunDoctorWithOptions(context.Background(), store, rootDir, cdpURL, live)
+	if live && !asJSON {
+		ui.StderrProgress("", true)
+	}
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")

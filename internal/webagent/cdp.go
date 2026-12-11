@@ -228,6 +228,22 @@ func ActivateCDPTarget(ctx context.Context, cdpBaseURL, targetID string) {
 	}
 }
 
+// CloseCDPTarget closes a browser tab by ID via GET /json/close/<id> (best effort).
+func CloseCDPTarget(ctx context.Context, cdpBaseURL, targetID string) {
+	base, err := NormalizeCDPBaseURL(cdpBaseURL)
+	if err != nil || targetID == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/json/close/"+url.PathEscape(targetID), nil)
+	if err != nil {
+		return
+	}
+	resp, err := cdpHTTPClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
 // FindOrOpenTarget finds an existing page tab matching urlPred or opens a new tab at openURL.
 func FindOrOpenTarget(ctx context.Context, cdpBaseURL string, urlPred func(string) bool, openURL string) (*CDPTarget, bool, error) {
 	_, targets, err := DiscoverCDP(ctx, cdpBaseURL)

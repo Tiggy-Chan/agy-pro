@@ -437,6 +437,18 @@ func (s *Store) UpsertTask(t *DelegateTask) error {
 		if len(t.FilesChanged) > 0 {
 			cp.FilesChanged = append([]string(nil), t.FilesChanged...)
 		}
+		if len(t.SavedImages) > 0 {
+			cp.SavedImages = append([]string(nil), t.SavedImages...)
+		}
+		if len(t.SavedVideos) > 0 {
+			cp.SavedVideos = append([]string(nil), t.SavedVideos...)
+		}
+		if len(t.SavedAudio) > 0 {
+			cp.SavedAudio = append([]string(nil), t.SavedAudio...)
+		}
+		if len(t.Sources) > 0 {
+			cp.Sources = append([]string(nil), t.Sources...)
+		}
 		if t.Report != nil {
 			rcp := *t.Report
 			if len(t.Report.FilesChanged) > 0 {
