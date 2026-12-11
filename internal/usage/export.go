@@ -24,9 +24,18 @@ func FormatReportMarkdown(rep Report, accts []AccountDispatchRow, surfaceLabel s
 	b.WriteString(fmt.Sprintf("- **Total Tokens:** %s (%d calls across %d sessions)\n", FmtTokens(rep.Total.TotalTokens()), rep.Total.Calls, rep.ActiveConvs))
 	b.WriteString(fmt.Sprintf("- **Est. Equivalent API Value:** **%s** (Cache saved ~%s · %.1f%% cache hit)\n",
 		FmtUSD(rep.Total.CostUSD), FmtUSD(rep.Total.CacheSavedUSD), rep.Total.CacheHitPct()))
-	b.WriteString(fmt.Sprintf("- **Breakdown:** Input %s · Cache Read %s · Cache Write %s · Output %s (Thinking %.0f%%)\n\n",
+	b.WriteString(fmt.Sprintf("- **Breakdown:** Input %s · Cache Read %s · Cache Write %s · Output %s (Thinking %.0f%%)\n",
 		FmtTokens(rep.Total.Input), FmtTokens(rep.Total.CacheRead), FmtTokens(rep.Total.CacheWrite),
 		FmtTokens(rep.Total.Output), rep.Total.ThinkingPct()))
+	if rep.Total.Calls > 0 {
+		pct150 := float64(rep.Health.Calls150k) * 100.0 / float64(rep.Total.Calls)
+		pct300 := float64(rep.Health.Calls300k) * 100.0 / float64(rep.Total.Calls)
+		b.WriteString(fmt.Sprintf("- **Context & Cache Health:** Peak %s · `>=150k` %.0f%% (%d) · `>=300k` %.0f%% (%d) · Cache misses (<50%% @ >=25k): %d · Media `>=180k`: %d turns (%d sessions)\n\n",
+			FmtTokens(rep.Health.PeakContext), pct150, rep.Health.Calls150k, pct300, rep.Health.Calls300k,
+			rep.Health.CacheMissCalls, rep.Health.MediaHighCtxCalls, rep.Health.MediaHighCtxConvs))
+	} else {
+		b.WriteByte('\n')
+	}
 
 	if len(rep.ByModel) > 0 {
 		b.WriteString("## By Model\n\n")

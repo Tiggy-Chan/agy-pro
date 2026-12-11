@@ -119,6 +119,22 @@ func (m model) renderUsageBody(innerW int) string {
 			ui.SDim.Render(fmt.Sprintf("%s · peak %s (%s)", span, usage.FmtTokens(peakTok), peakDate))
 		b.WriteString("  " + trendLine + "\n")
 	}
+	if rep.Health.PeakContext > 0 {
+		pct150 := float64(rep.Health.Calls150k) * 100.0 / float64(tot.Calls)
+		pct300 := float64(rep.Health.Calls300k) * 100.0 / float64(tot.Calls)
+		missStyle := ui.SDim
+		if rep.Health.CacheMissCalls >= 10 {
+			missStyle = ui.SAmber
+		}
+		healthLine := ui.SHeadDim.Render(i18n.T("usage.health.label")) +
+			ui.SDim.Render("peak ") + ui.SBold.Render(usage.FmtTokens(rep.Health.PeakContext)) +
+			ui.SDim.Render(fmt.Sprintf(" · ≥150k %.0f%% · ≥300k %.0f%% · ", pct150, pct300)) +
+			missStyle.Render(fmt.Sprintf("miss %d", rep.Health.CacheMissCalls))
+		if rep.Health.MediaHighCtxCalls > 0 {
+			healthLine += ui.SDim.Render(" · ") + ui.SAmberB.Render(fmt.Sprintf("media≥180k %dt (%dc)", rep.Health.MediaHighCtxCalls, rep.Health.MediaHighCtxConvs))
+		}
+		b.WriteString("  " + healthLine + "\n")
+	}
 	b.WriteString(ui.Hairline(innerW) + "\n")
 
 	// ---- By Model Table (up to 6 rows; roll up tail into "other (+N)" so sums always equal KPI total) ----

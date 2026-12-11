@@ -10,8 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
+	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
+	"github.com/Tiggy-Chan/agy-pro/internal/runner"
 	"github.com/google/uuid"
 )
 
@@ -153,6 +156,164 @@ func (o *Orchestrator) Start(ctx context.Context, req DelegateRequest) (*Delegat
 
 	go execFn()
 	return task, nil
+}
+
+// StartNative executes a native Gemini Web capability request either synchronously (when wait=true)
+// or asynchronously in the background (when wait=false) so long-running tasks like Deep Research,
+// Veo video, Lyria music, or large video analysis can be polled via `web_agent_status` and
+// cancelled via `web_agent_cancel` without hitting MCP client per-call timeouts.
+func (o *Orchestrator) StartNative(ctx context.Context, req NativeRequest) (*NativeResult, *DelegateTask, error) {
+	wait := true
+	if req.Wait != nil {
+		wait = *req.Wait
+	}
+	if wait {
+		res, err := RunNative(ctx, o.store, req)
+		var task *DelegateTask
+		if res != nil {
+			task = o.store.FindTask(res.TaskID)
+		}
+		return res, task, err
+	}
+
+	// Pre-validate synchronous inputs (prompt, files, sensitive path guard, Gem URL, continue_task) before spawning background goroutine.
+	if err := validateNativeRequest(o.store, req); err != nil {
+		return nil, nil, err
+	}
+
+	taskID := newNativeTaskID()
+	req.TaskID = taskID
+	tool := NormalizeNativeTool(string(req.Tool))
+	mode := "native"
+	if tool != "" {
+		mode = "native:" + string(tool)
+	}
+	st := o.store.LoadState()
+	now := nowUnix()
+	acctEmail, authUser := resolveNativeAccount(o.store, st, req, now)
+
+	task := &DelegateTask{
+		ID:        taskID,
+		Account:   acctEmail,
+		AuthUser:  authUser,
+		Mode:      mode,
+		Model:     normalizeModelAlias(req.Model),
+		Prompt:    truncateStr(strings.TrimSpace(req.Prompt), 1200),
+		Status:    TaskRunning,
+		StartedAt: now,
+		UpdatedAt: now,
+	}
+	_ = o.store.UpsertTask(task)
+
+	timeout := defaultNativeTimeout(tool, req.Timeout)
+	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	o.mu.Lock()
+	o.running[taskID] = cancel
+	o.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			o.mu.Lock()
+			delete(o.running, taskID)
+			o.mu.Unlock()
+		}()
+		res, err := RunNative(runCtx, o.store, req)
+		if res == nil && err != nil {
+			// RunNative returned early before recordNativeTask (e.g. ErrWebLoginRequired or CDP failure).
+			// Never leave the pre-created async task stuck in TaskRunning forever.
+			if cur := o.store.FindTask(taskID); cur != nil && cur.Status == TaskCancelled {
+				return
+			}
+			nowDone := nowUnix()
+			updated := *task
+			updated.Error = err.Error()
+			updated.FinishedAt = nowDone
+			updated.UpdatedAt = nowDone
+			switch {
+			case errors.Is(err, ErrWebLoginRequired):
+				updated.Status = TaskNeedsHuman
+				updated.NeedsHumanReason = "Not signed into Gemini Web yet. Run `agy-pro web login` once to sign in, after which agy-pro runs silently in the background."
+			case errors.Is(err, context.Canceled):
+				updated.Status = TaskCancelled
+			default:
+				updated.Status = TaskFailed
+			}
+			_ = o.store.UpsertTask(&updated)
+			notifyAsyncWebTask(&updated)
+			return
+		}
+		if finalTask := o.store.FindTask(taskID); finalTask != nil && finalTask.Status != TaskCancelled {
+			notifyAsyncWebTask(finalTask)
+		}
+	}()
+
+	return nil, task, nil
+}
+
+// FormatTaskArtifactBadges returns a compact summary of generated artifacts (videos, audio, images,
+// canvas, saved files, sources, or tool-bridge calls) for CLI and TUI task tables.
+func FormatTaskArtifactBadges(t *DelegateTask) string {
+	if t == nil {
+		return "-"
+	}
+	var parts []string
+	if len(t.SavedVideos) > 0 {
+		parts = append(parts, fmt.Sprintf("vid:%d", len(t.SavedVideos)))
+	}
+	if len(t.SavedAudio) > 0 {
+		parts = append(parts, fmt.Sprintf("aud:%d", len(t.SavedAudio)))
+	}
+	if len(t.SavedImages) > 0 {
+		parts = append(parts, fmt.Sprintf("img:%d", len(t.SavedImages)))
+	}
+	if t.CanvasTitle != "" {
+		parts = append(parts, "canvas")
+	}
+	if len(t.Sources) > 0 {
+		parts = append(parts, fmt.Sprintf("src:%d", len(t.Sources)))
+	}
+	if t.SavedTo != "" {
+		parts = append(parts, "saved")
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " ")
+	}
+	if t.ToolCalls > 0 {
+		return fmt.Sprintf("tools:%d", t.ToolCalls)
+	}
+	if strings.HasPrefix(t.Mode, "native:") {
+		return strings.TrimPrefix(t.Mode, "native:")
+	}
+	if t.Mode != "" {
+		return t.Mode
+	}
+	return "-"
+}
+
+func notifyAsyncWebTask(t *DelegateTask) {
+	if t == nil || testing.Testing() || os.Getenv("AGY_PRO_NO_NOTIFY") == "1" {
+		return
+	}
+	n := runner.NewNotifier(true, 0)
+	label := t.Mode
+	if label == "" {
+		label = "web"
+	}
+	switch t.Status {
+	case TaskCompleted:
+		detail := FormatTaskArtifactBadges(t)
+		if t.CanvasTitle != "" {
+			detail = t.CanvasTitle
+		} else if t.SavedTo != "" {
+			detail = t.SavedTo
+		}
+		n.NotifyInfo(i18n.T("notify.web_done_title"), fmt.Sprintf("✦ %s [%s] · %s", t.ID, label, detail))
+	case TaskNeedsHuman:
+		n.NotifyInfo(i18n.T("notify.web_human_title"), fmt.Sprintf("⏸ %s [%s] · %s", t.ID, label, truncateStr(t.NeedsHumanReason, 100)))
+	case TaskFailed:
+		n.NotifyInfo(i18n.T("notify.web_fail_title"), fmt.Sprintf("✗ %s [%s] · %s", t.ID, label, truncateStr(t.Error, 100)))
+	}
 }
 
 // Cancel stops an in-flight background delegated task.
@@ -310,12 +471,33 @@ func (o *Orchestrator) executeOnce(
 		}
 	}
 
-	target, created, err := FindOrOpenTarget(ctx, cdpURL, urlMatch, targetURL)
-	if err != nil {
-		fail(TaskFailed, err.Error(), "")
-		return false, false
+	// Open an isolated ephemeral tab so delegated tasks never hijack running background native tabs
+	// (e.g. Deep Research / Veo / Lyria) and close cleanly when finished.
+	var target *CDPTarget
+	ephemeralTab := false
+	created := false
+	if task.Mode != "devmode" {
+		if opened, oErr := OpenCDPTarget(ctx, cdpURL, targetURL); oErr == nil && opened != nil && opened.WebSocketDebuggerURL != "" {
+			target = opened
+			ephemeralTab = true
+			created = true
+		}
 	}
-	ActivateCDPTarget(ctx, cdpURL, target.ID)
+	if target == nil {
+		var fErr error
+		target, created, fErr = FindOrOpenTarget(ctx, cdpURL, urlMatch, targetURL)
+		if fErr != nil {
+			fail(TaskFailed, fErr.Error(), "")
+			return false, false
+		}
+	}
+	if ephemeralTab {
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			CloseCDPTarget(closeCtx, cdpURL, target.ID)
+		}()
+	}
 
 	sess, err := DialCDP(ctx, target.WebSocketDebuggerURL)
 	if err != nil {
@@ -328,6 +510,10 @@ func (o *Orchestrator) executeOnce(
 		_ = sess.Navigate(ctx, targetURL)
 	}
 
+	if ephemeralTab {
+		ActivateCDPTarget(ctx, cdpURL, target.ID)
+	}
+
 	readyState, err := waitForGeminiReady(ctx, sess, 20*time.Second)
 	if err != nil {
 		fail(TaskFailed, err.Error(), "")
@@ -338,6 +524,17 @@ func (o *Orchestrator) executeOnce(
 		return false, false
 	}
 
+	releaseSubmit, lockErr := acquireCDPSubmitLock(ctx, cdpURL)
+	if lockErr != nil {
+		fail(TaskFailed, lockErr.Error(), "")
+		return false, false
+	}
+	defer releaseSubmit()
+	ActivateCDPTarget(ctx, cdpURL, target.ID)
+
+	if task.Mode != "devmode" {
+		clearStickyGeminiTools(ctx, sess, NativeToolNone)
+	}
 	if task.Model != "" {
 		_ = selectGeminiWebModel(ctx, sess, task.Model)
 	}
@@ -351,15 +548,16 @@ func (o *Orchestrator) executeOnce(
 	}
 	initialPrompt := buildDelegatedPrompt(task, req, ws, tk)
 
-	prevCount := readGeminiResponseCount(ctx, sess)
+	prevSnap := readGeminiReplyState(ctx, sess)
 	if err := submitGeminiPrompt(ctx, sess, initialPrompt); err != nil {
 		fail(TaskNeedsHuman, err.Error(),
 			"Could not locate or submit the Gemini Web prompt input box. Run `agy-pro web login` to verify the Gemini Web session.")
 		return false, false
 	}
+	releaseSubmit()
 
 	if task.Mode == "devmode" {
-		reply, report, banner, waitErr := waitForDevModeCompletion(ctx, sess, liveGW, task.ID, prevCount)
+		reply, report, banner, waitErr := waitForDevModeCompletion(ctx, sess, liveGW, task.ID, prevSnap)
 		o.recordPassiveBanner(banner, task)
 		if banner != "" && report == nil && strings.TrimSpace(reply) == "" {
 			return true, false
@@ -396,7 +594,7 @@ func (o *Orchestrator) executeOnce(
 		task.UpdatedAt = nowUnix()
 		_ = o.store.UpsertTask(task)
 
-		reply, banner, waitErr := waitForGeminiReply(ctx, sess, prevCount)
+		reply, banner, waitErr := waitForGeminiReply(ctx, sess, prevSnap)
 		o.recordPassiveBanner(banner, task)
 		if banner != "" && round == 1 && len(changedSet) == 0 && (waitErr != nil || looksLikeEmptyLimitReply(reply)) {
 			return true, false
@@ -458,7 +656,7 @@ func (o *Orchestrator) executeOnce(
 			resultBuf.WriteString("\nContinue working using ```agy-tool blocks, or emit ```agy-final JSON when finished.")
 		}
 
-		prevCount = readGeminiResponseCount(ctx, sess)
+		prevSnap = readGeminiReplyState(ctx, sess)
 		if err := submitGeminiPrompt(ctx, sess, resultBuf.String()); err != nil {
 			fail(TaskFailed, "failed to send tool results back to Gemini Web: "+err.Error(), "")
 			return false, len(changedSet) > 0
@@ -509,16 +707,14 @@ var (
 )
 
 // ParseBridgeToolCalls extracts ```agy-tool JSON blocks from a Gemini Web response.
+// Also supports DOM-rendered code blocks where Gemini Web's innerText strips triple-backtick
+// fences (e.g. "代码段\n{\"tool\":...}" or "Code snippet\n{\"tool\":...}").
 func ParseBridgeToolCalls(reply string) []BridgeToolCall {
-	matches := agyToolFenceRe.FindAllStringSubmatch(reply, -1)
-	if len(matches) == 0 {
-		return nil
-	}
 	var out []BridgeToolCall
-	for _, m := range matches {
-		body := strings.TrimSpace(m[1])
+	parseCandidate := func(body string) {
+		body = strings.TrimSpace(body)
 		if body == "" {
-			continue
+			return
 		}
 		if strings.HasPrefix(body, "[") {
 			var arr []BridgeToolCall
@@ -532,7 +728,7 @@ func ParseBridgeToolCalls(reply string) []BridgeToolCall {
 					}
 				}
 			}
-			continue
+			return
 		}
 		var single BridgeToolCall
 		if json.Unmarshal([]byte(body), &single) == nil && strings.TrimSpace(single.Tool) != "" {
@@ -542,28 +738,120 @@ func ParseBridgeToolCalls(reply string) []BridgeToolCall {
 			out = append(out, single)
 		}
 	}
+
+	matches := agyToolFenceRe.FindAllStringSubmatch(reply, -1)
+	for _, m := range matches {
+		parseCandidate(m[1])
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// Fallback: scan balanced top-level JSON objects/arrays in innerText (Gemini Web strips ``` fences).
+	for _, raw := range extractTopLevelJSONBlocks(reply) {
+		parseCandidate(raw)
+	}
 	return out
 }
 
+// extractTopLevelJSONBlocks scans a text blob for balanced top-level JSON objects ({...})
+// or arrays ([...]), respecting JSON string quotes and escapes.
+func extractTopLevelJSONBlocks(s string) []string {
+	var blocks []string
+	n := len(s)
+	for i := 0; i < n; i++ {
+		openCh := s[i]
+		if openCh != '{' && openCh != '[' {
+			continue
+		}
+		closeCh := byte('}')
+		if openCh == '[' {
+			closeCh = ']'
+		}
+		depth := 0
+		inStr := false
+		escaped := false
+		for j := i; j < n; j++ {
+			c := s[j]
+			if inStr {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case openCh:
+				depth++
+			case closeCh:
+				depth--
+				if depth == 0 {
+					cand := s[i : j+1]
+					if json.Valid([]byte(cand)) {
+						blocks = append(blocks, cand)
+					}
+					i = j
+					goto nextBlock
+				}
+			}
+		}
+	nextBlock:
+	}
+	return blocks
+}
+
 func extractExplicitFinalReport(reply, taskID string) (*TaskReport, bool) {
-	m := agyFinalFenceRe.FindStringSubmatch(reply)
-	if len(m) < 2 {
-		return nil, false
+	tryParse := func(raw string) (*TaskReport, bool) {
+		var rep TaskReport
+		if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &rep); err != nil {
+			return nil, false
+		}
+		if strings.TrimSpace(rep.Summary) == "" && strings.TrimSpace(rep.Status) == "" {
+			return nil, false
+		}
+		if rep.TaskID == "" {
+			rep.TaskID = taskID
+		}
+		if rep.Status == "" {
+			rep.Status = "completed"
+		}
+		if strings.TrimSpace(rep.Summary) == "" {
+			rep.Summary = truncateStr(reply, 2500)
+		}
+		return &rep, true
 	}
-	var rep TaskReport
-	if err := json.Unmarshal([]byte(strings.TrimSpace(m[1])), &rep); err != nil {
-		return nil, false
+
+	if m := agyFinalFenceRe.FindStringSubmatch(reply); len(m) >= 2 {
+		if rep, ok := tryParse(m[1]); ok {
+			return rep, true
+		}
 	}
-	if rep.TaskID == "" {
-		rep.TaskID = taskID
+	// Fallback for DOM innerText where ```agy-final fences are stripped.
+	for _, raw := range extractTopLevelJSONBlocks(reply) {
+		if !strings.HasPrefix(raw, "{") {
+			continue
+		}
+		// Skip tool-call payloads.
+		var probe map[string]json.RawMessage
+		if json.Unmarshal([]byte(raw), &probe) != nil {
+			continue
+		}
+		if _, hasTool := probe["tool"]; hasTool {
+			continue
+		}
+		if _, hasSummary := probe["summary"]; !hasSummary {
+			continue
+		}
+		if rep, ok := tryParse(raw); ok {
+			return rep, true
+		}
 	}
-	if rep.Status == "" {
-		rep.Status = "completed"
-	}
-	if strings.TrimSpace(rep.Summary) == "" {
-		rep.Summary = truncateStr(reply, 2500)
-	}
-	return &rep, true
+	return nil, false
 }
 
 // ParseFinalReport builds a compact TaskReport from either an explicit ```agy-final block or raw prose.
@@ -676,31 +964,55 @@ func waitForGeminiReady(ctx context.Context, sess *CDPSession, timeout time.Dura
 
 func selectGeminiWebModel(ctx context.Context, sess *CDPSession, modelAlias string) error {
 	var keywords []string
-	switch modelAlias {
+	switch normalizeModelAlias(modelAlias) {
 	case "pro":
-		keywords = []string{"pro", "2.5 pro", "3 pro", "advanced"}
+		keywords = []string{"carbon", "代码和复杂工作", "pro", "2.5 pro", "3 pro", "advanced"}
 	case "thinking":
-		keywords = []string{"thinking", "deep think", "reasoning"}
+		keywords = []string{"neon", "更深入的分析", "thinking", "deep think", "reasoning", "思考", "深度思考"}
 	case "fast":
-		keywords = []string{"fast", "flash"}
+		keywords = []string{"hydrogen", "日常帮助", "fast", "flash", "快速"}
 	default:
 		return nil
 	}
 	kwJSON, _ := json.Marshal(keywords)
 	js := fmt.Sprintf(`(async function() {
 		const kws = %s;
-		const picker = document.querySelector('button[data-test-id*="model"], button[aria-label*="model" i], button[aria-label*="模式"], bard-mode-switcher button');
+		// Query bard-mode-switcher strictly first so sidebar chat titles containing "模式" never match.
+		const pickerSelectors = [
+			'bard-mode-switcher button',
+			'button[data-test-id*="model"]',
+			'button[aria-label*="模式选择器"]',
+			'button[aria-label*="mode picker" i]',
+			'button[aria-label*="model" i]'
+		];
+		const isVisible = (el) => {
+			if (!el) return false;
+			const r = el.getBoundingClientRect();
+			return r.width > 0 && r.height > 0;
+		};
+		let picker = null;
+		for (let attempt = 0; attempt < 10 && !picker; attempt++) {
+			for (const sel of pickerSelectors) {
+				const cand = document.querySelector(sel);
+				if (isVisible(cand)) {
+					picker = cand;
+					break;
+				}
+			}
+			if (!picker) await new Promise(r => setTimeout(r, 350));
+		}
 		if (!picker) return false;
 		const curText = (picker.innerText || picker.getAttribute("aria-label") || "").toLowerCase();
 		if (kws.some(k => curText.includes(k))) return true;
 		picker.click();
-		await new Promise(r => setTimeout(r, 400));
-		const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button.mat-mdc-menu-item'));
+		await new Promise(r => setTimeout(r, 500));
+		const items = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"], button.mat-mdc-menu-item'));
 		for (const item of items) {
+			if (!isVisible(item)) continue;
 			const txt = (item.innerText || "").toLowerCase();
 			if (kws.some(k => txt.includes(k))) {
 				item.click();
-				await new Promise(r => setTimeout(r, 300));
+				await new Promise(r => setTimeout(r, 400));
 				return true;
 			}
 		}
@@ -748,22 +1060,28 @@ func submitGeminiPrompt(ctx context.Context, sess *CDPSession, prompt string) er
 	const jsClickSend = `(function() {
 		const btns = Array.from(document.querySelectorAll('button[aria-label*="Send" i], button[aria-label*="发送"], button.send-button, button[mattooltip*="Send" i]'));
 		for (const b of btns) {
-			if (!b.disabled && b.offsetParent !== null) {
+			if (!b.disabled && b.getAttribute("aria-disabled") !== "true" && b.offsetParent !== null) {
 				b.click();
 				return true;
 			}
 		}
 		return false;
 	})()`
-	var clicked bool
-	if err := sess.EvalJSON(ctx, jsClickSend, &clicked); err == nil && clicked {
-		return nil
+	// Poll briefly so Send can become enabled after text insertion or media upload finishes processing.
+	sendDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(sendDeadline) {
+		var clicked bool
+		if err := sess.EvalJSON(ctx, jsClickSend, &clicked); err == nil && clicked {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 	return sess.DispatchEnter(ctx)
 }
 
 type geminiReplyState struct {
 	Count      int    `json:"count"`
+	MRCount    int    `json:"mr_count"`
 	LastText   string `json:"last_text"`
 	Generating bool   `json:"generating"`
 	BodySample string `json:"body_sample"`
@@ -771,6 +1089,7 @@ type geminiReplyState struct {
 
 const jsReadGeminiReplies = `(function() {
 	const nodes = document.querySelectorAll('model-response, message-content, .model-response-text, [data-response-id], .response-container-content');
+	const mrNodes = document.querySelectorAll('model-response');
 	let lastText = "";
 	if (nodes.length > 0) {
 		lastText = (nodes[nodes.length - 1].innerText || "").trim();
@@ -778,19 +1097,31 @@ const jsReadGeminiReplies = `(function() {
 	const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="停止"], .stop-icon');
 	const generating = !!(stopBtn && stopBtn.offsetParent !== null);
 	const body_sample = (document.body ? document.body.innerText : "").slice(-2000);
-	return { count: nodes.length, last_text: lastText, generating, body_sample };
+	return { count: nodes.length, mr_count: mrNodes.length, last_text: lastText, generating, body_sample };
 })()`
 
-func readGeminiResponseCount(ctx context.Context, sess *CDPSession) int {
+func readGeminiReplyState(ctx context.Context, sess *CDPSession) geminiReplyState {
 	var st geminiReplyState
-	if err := sess.EvalJSON(ctx, jsReadGeminiReplies, &st); err != nil {
-		return 0
-	}
-	return st.Count
+	_ = sess.EvalJSON(ctx, jsReadGeminiReplies, &st)
+	return st
 }
 
-func waitForGeminiReply(ctx context.Context, sess *CDPSession, prevCount int) (reply string, banner string, err error) {
-	var lastSeen string
+func readGeminiResponseCount(ctx context.Context, sess *CDPSession) int {
+	return readGeminiReplyState(ctx, sess).Count
+}
+
+func hasNewReplyStarted(cur, prev geminiReplyState, curText string) bool {
+	if cur.MRCount > prev.MRCount || cur.Count > prev.Count {
+		return true
+	}
+	if curText != "" && curText != prev.LastText {
+		return true
+	}
+	return false
+}
+
+func waitForGeminiReply(ctx context.Context, sess *CDPSession, prev geminiReplyState) (reply string, banner string, err error) {
+	lastSeen := prev.LastText
 	stableTicks := 0
 	startedReply := false
 
@@ -809,7 +1140,7 @@ func waitForGeminiReply(ctx context.Context, sess *CDPSession, prevCount int) (r
 			if b := ParseLimitBanner(st.BodySample); b != "" {
 				banner = b
 			}
-			if st.Count > prevCount || (st.LastText != "" && st.LastText != lastSeen) {
+			if hasNewReplyStarted(st, prev, st.LastText) {
 				startedReply = true
 			}
 			if !startedReply {
@@ -833,8 +1164,8 @@ func waitForGeminiReply(ctx context.Context, sess *CDPSession, prevCount int) (r
 	}
 }
 
-func waitForDevModeCompletion(ctx context.Context, sess *CDPSession, liveGW *GatewayInfo, taskID string, prevCount int) (reply string, rep *TaskReport, banner string, err error) {
-	var lastSeen string
+func waitForDevModeCompletion(ctx context.Context, sess *CDPSession, liveGW *GatewayInfo, taskID string, prev geminiReplyState) (reply string, rep *TaskReport, banner string, err error) {
+	lastSeen := prev.LastText
 	stableTicks := 0
 	startedReply := false
 
@@ -858,7 +1189,7 @@ func waitForDevModeCompletion(ctx context.Context, sess *CDPSession, liveGW *Gat
 			if b := ParseLimitBanner(st.BodySample); b != "" {
 				banner = b
 			}
-			if st.Count > prevCount || (st.LastText != "" && st.LastText != lastSeen) {
+			if hasNewReplyStarted(st, prev, st.LastText) {
 				startedReply = true
 			}
 			if !startedReply {
@@ -889,11 +1220,11 @@ func waitForDevModeCompletion(ctx context.Context, sess *CDPSession, liveGW *Gat
 
 func normalizeModelAlias(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "pro", "2.5-pro", "3-pro", "gemini-pro", "advanced":
+	case "pro", "2.5-pro", "3-pro", "gemini-pro", "advanced", "carbon", "neon":
 		return "pro"
-	case "thinking", "think", "deep-think", "reasoning":
+	case "thinking", "think", "deep-think", "deep_think", "reasoning", "思考", "深度思考":
 		return "thinking"
-	case "fast", "flash", "lite":
+	case "fast", "flash", "lite", "hydrogen", "快速":
 		return "fast"
 	default:
 		return strings.ToLower(strings.TrimSpace(s))

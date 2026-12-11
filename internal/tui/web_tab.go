@@ -353,16 +353,46 @@ func (m model) renderWebBody(innerW int) string {
 		} else {
 			acct = fmt.Sprintf("u:%d", t.AuthUser)
 		}
+		badge := webagent.FormatTaskArtifactBadges(t)
 		tRows = append(tRows, []string{
 			ui.SAccent.Render(t.ID),
 			acct,
 			stTxt,
-			fmt.Sprintf("%d", t.ToolCalls),
-			ui.Truncate(t.Prompt, max(18, innerW-52)),
+			ui.SDim.Render(ui.Truncate(badge, 12)),
+			ui.Truncate(t.Prompt, max(18, innerW-58)),
 		})
 	}
-	tHeaders := []string{"TASK", "ACCT", "STATUS", "TOOLS", "BRIEF"}
-	tAligns := []ui.Align{ui.AlignLeft, ui.AlignLeft, ui.AlignLeft, ui.AlignRight, ui.AlignLeft}
+	tHeaders := []string{"TASK", "ACCT", "STATUS", "OUTPUT", "BRIEF"}
+	tAligns := []ui.Align{ui.AlignLeft, ui.AlignLeft, ui.AlignLeft, ui.AlignLeft, ui.AlignLeft}
 	b.WriteString(ui.RenderTable(tHeaders, tRows, tAligns, innerW, 1))
+	// Surface the latest saved artifact path or continuation URL right below the table.
+	for i := len(m.webSnap.Tasks) - 1; i >= 0; i-- {
+		t := m.webSnap.Tasks[i]
+		if t == nil {
+			continue
+		}
+		var detail string
+		switch {
+		case len(t.SavedVideos) > 0:
+			detail = "video: " + t.SavedVideos[0]
+		case len(t.SavedAudio) > 0:
+			detail = "audio: " + t.SavedAudio[0]
+		case len(t.SavedImages) > 0:
+			detail = "image: " + t.SavedImages[0]
+		case t.SavedTo != "":
+			detail = "saved: " + t.SavedTo
+		case t.CanvasTitle != "":
+			detail = "canvas: " + t.CanvasTitle
+		case t.PageURL != "":
+			detail = "chat: " + t.PageURL
+		}
+		if detail != "" {
+			b.WriteString(fmt.Sprintf("  %s %s %s\n",
+				ui.SDim.Render("↳"),
+				ui.SAccent.Render(t.ID),
+				ui.SDim.Render(ui.Truncate(detail, max(24, innerW-20)))))
+			break
+		}
+	}
 	return b.String()
 }

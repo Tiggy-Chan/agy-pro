@@ -106,7 +106,7 @@ irm https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/Tiggy-Chan/agy-pro/main/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
 
-*（提示：支持通过 `AGY_PRO_VERSION=v0.1.10` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
+*（提示：支持通过 `AGY_PRO_VERSION=v0.1.11` 指定版本，或 `AGY_PRO_INSTALL_DIR` 自定义安装目录；原地重跑会完整保留所有号池账号与本地配置。）*
 
 <details>
 <summary><strong>包管理器安装（Homebrew / Scoop）与从源码编译</strong></summary>

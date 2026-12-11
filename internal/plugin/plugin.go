@@ -466,13 +466,13 @@ func renderPluginRuleMD(policy string) string {
 	var triggerLine string
 	switch norm {
 	case webagent.PolicyAggressive:
-		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Web Pro subscription usage. Prefer the zero-overhead Native Capability Bridge tools (`gemini_web_deep_research`, `gemini_web_analyze_media`, `gemini_web_image`, `gemini_web_ask` with native `files[]` uploads) for external research, video/audio/PDF analysis, image generation, and single-shot cold reviews/log summaries; use `web_agent_run` only when multi-step workspace edits are explicitly desired."
+		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Web Pro/Ultra subscription usage. Route Web-exclusive P0 capabilities (`gemini_web_task`, `gemini_web_deep_research`, `gemini_web_video`, `gemini_web_music`, `gemini_web_canvas`, `gemini_web_analyze_media`, `gemini_web_workspace`) plus P1 cold reviews/2K Imagen (`gemini_web_ask`, `gemini_web_image`) to Gemini Web; use `wait: false` for long Task/Deep Research/Veo runs and `continue_task` for multi-turn follow-ups. Use `web_agent_run` only when multi-step workspace edits are explicitly desired."
 	case webagent.PolicyQuotaGuard:
-		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for normal coding. Use Gemini Web Native Capability tools (`gemini_web_deep_research`, `gemini_web_analyze_media`, `gemini_web_image`, `gemini_web_ask`) when the user requests Gemini Web, needs Deep Research / video / large PDF analysis, or when native Antigravity pool quota is low (<20% remaining / cooling)."
+		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for coding and routine 1K `generate_image`. Use Gemini Web tools (`gemini_web_deep_research`, `gemini_web_video`, `gemini_web_music`, `gemini_web_canvas`, `gemini_web_analyze_media`, `gemini_web_workspace`, `gemini_web_ask`) for Web-exclusive capabilities or when native Antigravity pool quota is low (<20% remaining / cooling)."
 	case webagent.PolicyManual:
-		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `gemini_web_*` / `web_agent_run` when the user explicitly asks to use Gemini Web or its native tools (Deep Research, media analysis, Imagen)."
+		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `gemini_web_*` / `web_agent_run` when the user explicitly asks to use Gemini Web or its exclusive tools (Deep Research, Veo video, Lyria music, Canvas, large media analysis, @YouTube/@Drive/@Gmail)."
 	default:
-		triggerLine = "**Active Web Delegation Policy: `balanced`** — Combine native Antigravity (fast local file edits, git/build/SSH loops, 95% prompt cache) with **Gemini Web Native Capabilities** via `agy-pro-web-agent` (zero Antigravity quota cost) whenever the web pool is signed in and ready: (a) external multi-source research → `gemini_web_deep_research`; (b) local video/audio/large PDF/image analysis → `gemini_web_analyze_media`; (c) native image generation/editing → `gemini_web_image`; (d) single-shot cold code review, diff second-opinion, or large log summary → `gemini_web_ask` with local `files[]` uploaded natively. Keep interactive multi-file edits, real-device debugging, and secret-bearing work on native Antigravity."
+		triggerLine = "**Active Web Delegation Policy: `balanced`** — Keep interactive coding, git/build/SSH loops, quick search, and routine 1K mockups (`generate_image`) on native Antigravity. Route **Web-exclusive P0 capabilities** (zero Antigravity quota cost) to Gemini Web when ready: (a) multi-source Deep Research → `gemini_web_deep_research` (use `wait: false` if long); (b) Veo video → `gemini_web_video`; (c) Lyria music → `gemini_web_music`; (d) Canvas artifacts → `gemini_web_canvas`; (e) local video/audio/large PDF analysis → `gemini_web_analyze_media`; (f) `@YouTube`/`@Google Drive`/`@Gmail`/`@Google Docs` → `gemini_web_workspace`. Use `continue_task` for multi-turn follow-ups and reserve `gemini_web_image` for 2K Web Imagen or zero-AGY-quota needs."
 	}
 
 	return `# agy-pro Colab Cost & Gemini Web Routing Guard
@@ -538,30 +538,38 @@ Use the bundled ` + "`agy-pro`" + ` MCP tools directly — no Python or separate
 const pluginWebAgentSkillMD = `---
 name: agy-pro-web-agent
 description: >-
-  Invoke Gemini Web Pro's native capabilities (Deep Research, video/audio/PDF
-  multimodal analysis, Imagen image generation, Canvas, and single-shot cold
-  code reviews with native file uploads) using your Google AI Pro web pool with
-  zero Antigravity quota cost, plus monitor 5h/weekly web quotas via agy-pro MCP.
+  Invoke Gemini Web Pro/Ultra exclusive capabilities not built into Antigravity CLI
+  (Deep Research with citations, Veo video generation, Lyria music generation,
+  Canvas artifact extraction, large local video/audio/PDF multimodal analysis,
+  @YouTube/@Google Drive/@Gmail extensions, custom Gems, and multi-turn session
+  continuation) using your separate Google AI web quota pool with zero Antigravity
+  quota cost.
 ---
 
-# agy-pro Gemini Web Native Capability Bridge
+# agy-pro Gemini Web Exclusive Capability Bridge
 
-Combine **native Antigravity** (fast local edits, git/build/SSH loops, 95% prompt cache) with **Gemini Web's native capabilities** (separate Google AI Pro 5h + weekly quota, zero Antigravity token drain).
+Combine **native Antigravity** (fast local edits, git/build/SSH loops, routine 1K ` + "`generate_image`" + `, 95% prompt cache) with **Gemini Web exclusive capabilities** (separate Google AI Pro/Ultra 5h + weekly quota, zero Antigravity token drain).
 
-## 1. Decision Matrix — Native Gemini Web Capabilities vs Local Antigravity
+## 1. Decision Matrix — P0 Web-Exclusive vs P1 Situational vs Native Antigravity
 
-| Need | Preferred MCP Tool | Why |
-| :--- | :--- | :--- |
-| Multi-source external / open-source research | ` + "`gemini_web_deep_research`" + ` | Uses Gemini Web's native Deep Research, auto-confirms plan, saves full Markdown report |
-| Analyze local MP4/MOV video, WAV/MP3 audio, large PDFs, or images | ` + "`gemini_web_analyze_media`" + ` | Uploads files natively via CDP without bloating Antigravity context |
-| Generate or edit diagrams / illustrations / report figures | ` + "`gemini_web_image`" + ` | Invokes native Imagen ('制作图片'/'Create image') and downloads PNGs locally |
-| Cold second-opinion Code Review, diff audit, or large log summary | ` + "`gemini_web_ask`" + ` (` + "`files: [...]`" + `) | Packs diff/logs as native upload, 1-shot reply, zero Tool-Bridge fragility |
-| Interactive multi-file edits / SSH / hardware debug / secrets | **Stay Native Antigravity** | Never send secrets to browser sessions; keep tight edit-build-test loops local |
+| Priority | Need | Preferred MCP Tool | Why |
+| :--- | :--- | :--- | :--- |
+| **P0** | Autonomous multi-step web/deliverable tasks | ` + "`gemini_web_task`" + ` | Switches Gemini Web to native Task Mode ('任务'/'Task' toggle), extracts reports/Canvas/sources (` + "`wait: false`" + ` supported) |
+| **P0** | Multi-source external / academic / tech research | ` + "`gemini_web_deep_research`" + ` | Native Deep Research, auto-confirms plan, extracts immersive report & source URLs (` + "`wait: false`" + ` supported) |
+| **P0** | Video generation (text-to-video / image-to-video) | ` + "`gemini_web_video`" + ` | Native Veo rendering + local ` + "`.mp4`" + ` download (not available in native ` + "`agy`" + `) |
+| **P0** | Music / audio track generation | ` + "`gemini_web_music`" + ` | Native Lyria audio generation + local download (not available in native ` + "`agy`" + `) |
+| **P0** | Long-form interactive Canvas docs / HTML prototypes | ` + "`gemini_web_canvas`" + ` | Extracts actual Canvas side-panel artifact (not just chat text) + ` + "`save_to`" + ` & multi-turn ` + "`continue_task`" + ` |
+| **P0** | Analyze local MP4/MOV video, WAV/MP3 audio, large PDFs | ` + "`gemini_web_analyze_media`" + ` | Native CDP upload without bloating Antigravity context; follow up via ` + "`continue_task`" + ` without re-uploading |
+| **P0** | Summarize YouTube videos or query Drive / Gmail / Docs | ` + "`gemini_web_workspace`" + ` | Uses Gemini Web's built-in ` + "`@YouTube`" + `, ` + "`@Google Drive`" + `, ` + "`@Gmail`" + `, ` + "`@Google Docs`" + ` extensions |
+| **P1** | Custom Gems (e.g. Storybook or user-defined Gem) | ` + "`gemini_web_ask`" + ` (` + "`gem`" + `) | Opens ` + "`gemini.google.com/gem/<id>`" + ` directly with native uploads & multi-turn ` + "`continue_task`" + ` |
+| **P1** | 2K high-res Imagen or zero-AGY-quota image gen/edit | ` + "`gemini_web_image`" + ` | Upgrades to full-res ` + "`=s0`" + `; for routine 1K UI mockups prefer native ` + "`agy`" + ` ` + "`generate_image`" + ` |
+| **Native** | Interactive code edits, SSH, quick search, 1K mockups, secrets | **Stay Native Antigravity** | Never send secrets/credentials (.env, keys) to browser sessions; keep tight edit-build-test loops local |
 
-## 2. Pre-Flight Check & Silent Fallback
+## 2. Long-Running Tasks, Multi-Turn Continuation & Safety
 
-1. Call ` + "`get_web_status`" + ` (with ` + "`auto_refresh: true`" + `) to confirm ` + "`cdp.has_profile`" + ` and ` + "`pool_summary.ready_accounts > 0`" + `.
-2. **Silent fallback**: If the user did not explicitly ask for Gemini Web and no web account is ready, silently complete the task on native Antigravity.
-3. **Human-in-the-loop**: If a call returns ` + "`needs_human`" + `, report it clearly (ask user to sign in via ` + "`agy-pro web login`" + `) and never attempt to bypass verification gates.
-4. **Idle RAM savings**: Headless Chrome auto-sleeps after 15 minutes of inactivity (` + "`AGY_PRO_WEB_IDLE_MIN`" + `) and wakes automatically on the next web tool call.
+1. **Pre-flight**: Call ` + "`get_web_status`" + ` (` + "`auto_refresh: true`" + `) to confirm ` + "`cdp.has_profile`" + ` and ` + "`pool_summary.ready_accounts > 0`" + `. If not ready and the user didn't explicitly require Gemini Web, fall back silently to native Antigravity.
+2. **Avoid MCP timeouts on long jobs**: For Deep Research or Veo video, pass ` + "`wait: false`" + ` to launch asynchronously, then poll ` + "`web_agent_status(task_id)`" + ` (or cancel via ` + "`web_agent_cancel(task_id)`" + `).
+3. **Multi-turn continuation**: Every native call returns ` + "`task_id`" + ` and ` + "`page_url`" + `. Pass ` + "`continue_task: 'webn-...'`" + ` on follow-up calls to keep iterating on the same uploaded video/PDF, Deep Research report, or Canvas artifact on the exact same account.
+4. **Secret guard & human-in-the-loop**: Sensitive files (.env, .pem, .key, credentials.json) are blocked programmatically before upload. If a call returns ` + "`needs_human`" + `, ask the user to sign in via ` + "`agy-pro web login`" + ` and never bypass verification gates.
+5. **Idle RAM savings**: Headless Chrome auto-sleeps after 15 minutes of inactivity (` + "`AGY_PRO_WEB_IDLE_MIN`" + `) and wakes automatically on the next web tool call.
 `

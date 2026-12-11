@@ -134,6 +134,59 @@ func TestDrainRouterAndReserveSwitching(t *testing.T) {
 	}
 }
 
+func TestPickLaunchAccountDualPoolAndNeverBlocksOnExhaustion(t *testing.T) {
+	now := float64(time.Now().Unix())
+	order := []string{"a@example.com", "b@example.com"}
+	accounts := map[string]*vault.Account{
+		"a@example.com": {Email: "a@example.com"},
+		"b@example.com": {Email: "b@example.com"},
+	}
+
+	// Case 1: Gemini exhausted on all accounts, but b still has Claude quota -> pick b + warn, never block!
+	st1 := &vault.State{Active: "a@example.com", Cooldowns: map[string]*vault.Cooldown{}, PoolCooldowns: map[string]map[string]*vault.Cooldown{}}
+	q1 := map[string]*vault.Quota{
+		"a@example.com": {H5Rem: fptr(0), D7Rem: fptr(0), C5Rem: fptr(0), C7Rem: fptr(0), H5Reset: now + 3600},
+		"b@example.com": {H5Rem: fptr(0), D7Rem: fptr(0), C5Rem: fptr(85), C7Rem: fptr(90), H5Reset: now + 1800},
+	}
+	p1, r1, w1 := pickLaunchAccount(order, accounts, st1, q1, nil, false, 2, now)
+	if p1 != "b@example.com" || r1 != "claude-fallback" || w1 == "" {
+		t.Fatalf("expected claude fallback to b with warning, got picked=%q reason=%q warn=%q", p1, r1, w1)
+	}
+
+	// Case 2: Both Gemini AND Claude exhausted on all accounts -> warn clearly but still launch with active account!
+	st2 := &vault.State{Active: "b@example.com", Cooldowns: map[string]*vault.Cooldown{}, PoolCooldowns: map[string]map[string]*vault.Cooldown{}}
+	q2 := map[string]*vault.Quota{
+		"a@example.com": {H5Rem: fptr(0), D7Rem: fptr(0), C5Rem: fptr(0), C7Rem: fptr(0), H5Reset: now + 3600},
+		"b@example.com": {H5Rem: fptr(0), D7Rem: fptr(0), C5Rem: fptr(0), C7Rem: fptr(0), H5Reset: now + 1800},
+	}
+	p2, r2, w2 := pickLaunchAccount(order, accounts, st2, q2, nil, false, 2, now)
+	if p2 != "b@example.com" || r2 != "exhausted-continue" || w2 == "" {
+		t.Fatalf("expected exhausted-continue fallback to active b with warning, got picked=%q reason=%q warn=%q", p2, r2, w2)
+	}
+
+	// Case 3: Explicit --model claude-opus-5-5-high prefers PoolClaude directly without warning.
+	st3 := &vault.State{Active: "a@example.com", Cooldowns: map[string]*vault.Cooldown{}, PoolCooldowns: map[string]map[string]*vault.Cooldown{}}
+	q3 := map[string]*vault.Quota{
+		"a@example.com": {H5Rem: fptr(100), D7Rem: fptr(100), C5Rem: fptr(0), C7Rem: fptr(0)},
+		"b@example.com": {H5Rem: fptr(10), D7Rem: fptr(10), C5Rem: fptr(95), C7Rem: fptr(95)},
+	}
+	p3, _, w3 := pickLaunchAccount(order, accounts, st3, q3, []string{"--model", "claude-opus-5-5-high"}, false, 2, now)
+	if p3 != "b@example.com" || w3 != "" {
+		t.Fatalf("expected explicit claude model to pick b without warning, got picked=%q warn=%q", p3, w3)
+	}
+}
+
+func TestParseChromeVersionOutput(t *testing.T) {
+	full, major := parseChromeVersionOutput("Google Chrome 158.0.8127.88 \n")
+	if full != "158.0.8127.88" || major != 158 {
+		t.Fatalf("unexpected chrome version parse: full=%q major=%d", full, major)
+	}
+	full2, major2 := parseChromeVersionOutput("Chromium 143.0.7000.12")
+	if full2 != "143.0.7000.12" || major2 != 143 || major2 >= minAgyBrowserChromeMajor {
+		t.Fatalf("unexpected old chrome parse: full=%q major=%d", full2, major2)
+	}
+}
+
 func TestAsyncVerifySelfHealAndExactCooldown(t *testing.T) {
 	now := float64(time.Now().Unix())
 	st := &vault.State{

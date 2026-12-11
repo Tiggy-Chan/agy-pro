@@ -15,7 +15,6 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/i18n"
 	"github.com/Tiggy-Chan/agy-pro/internal/plugin"
 	"github.com/Tiggy-Chan/agy-pro/internal/quota"
-	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/ui"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
 )
@@ -156,14 +155,11 @@ func cmdApp(v *vault.Vault, args []string) int {
 		}
 		chosen = matched
 	} else {
-		picked, _ := router.Pick(order, st, quotas, false, effReserve, now)
-		if picked != "" {
-			chosen = picked
-		} else if st.Active != "" && accounts[st.Active] != nil {
-			chosen = st.Active
-		} else {
-			chosen = order[0]
+		picked, _, warnMsg := pickLaunchAccount(order, accounts, st, quotas, nil, false, effReserve, now)
+		if warnMsg != "" {
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), warnMsg)
 		}
+		chosen = picked
 	}
 
 	if v.IsDefaultStateDir() && os.Getenv("AGY_PRO_NO_PLUGIN") != "1" {

@@ -244,6 +244,13 @@ type DelegateTask struct {
 	FilesChanged     []string    `json:"files_changed,omitempty"`
 	Report           *TaskReport `json:"report,omitempty"`
 	ReplyExcerpt     string      `json:"reply_excerpt,omitempty"`
+	PageURL          string      `json:"page_url,omitempty"`
+	SavedTo          string      `json:"saved_to,omitempty"`
+	SavedImages      []string    `json:"saved_images,omitempty"`
+	SavedVideos      []string    `json:"saved_videos,omitempty"`
+	SavedAudio       []string    `json:"saved_audio,omitempty"`
+	CanvasTitle      string      `json:"canvas_title,omitempty"`
+	Sources          []string    `json:"sources,omitempty"`
 	NeedsHumanReason string      `json:"needs_human_reason,omitempty"`
 	QuotaNote        string      `json:"quota_note,omitempty"`
 	Error            string      `json:"error,omitempty"`

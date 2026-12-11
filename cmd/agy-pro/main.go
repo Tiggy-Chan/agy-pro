@@ -34,6 +34,7 @@ import (
 var validSubcommands = []string{
 	"app",
 	"auth",
+	"chrome",
 	"clean",
 	"colab",
 	"config",
@@ -121,6 +122,7 @@ func renderHelp() string {
 	b.WriteString(cmdLine("agy-pro status [-r|--reset]", i18n.T("help.cmd.status")))
 	b.WriteString(cmdLine("agy-pro colab [new|run|ssh|stop]", i18n.T("help.cmd.colab")))
 	b.WriteString(cmdLine("agy-pro web [serve|quota|run]", i18n.T("help.cmd.web")))
+	b.WriteString(cmdLine("agy-pro chrome [inspect|launch]", i18n.T("help.cmd.chrome")))
 	b.WriteString(cmdLine("agy-pro app [status|switch]", i18n.T("help.cmd.app")))
 	b.WriteString(cmdLine("agy-pro plugin <install|status>", i18n.T("help.cmd.plugin")))
 	b.WriteString(cmdLine("agy-pro usage [--today|--7d|--all]", i18n.T("help.cmd.usage")))
@@ -1013,6 +1015,7 @@ func cmdUsage(v *vault.Vault, args []string) int {
 			"total":           toJB(rep.Total),
 			"est_cost_usd":    rep.Total.CostUSD,
 			"cache_saved_usd": rep.Total.CacheSavedUSD,
+			"context_health":  rep.Health,
 			"active_sessions": rep.ActiveConvs,
 			"by_model":        models,
 			"by_session":      sessList,
@@ -1101,6 +1104,22 @@ func cmdUsage(v *vault.Vault, args []string) int {
 				ui.SAccentB.Render(spark) + "  " +
 				ui.SDim.Render(fmt.Sprintf("%s · peak %s (%s)", span, usage.FmtTokens(peakTok), peakDate))
 			body.WriteString("  " + trendLine + "\n")
+		}
+		if rep.Health.PeakContext > 0 {
+			pct150 := float64(rep.Health.Calls150k) * 100.0 / float64(tot.Calls)
+			pct300 := float64(rep.Health.Calls300k) * 100.0 / float64(tot.Calls)
+			missStyle := ui.SDim
+			if rep.Health.CacheMissCalls >= 10 {
+				missStyle = ui.SAmber
+			}
+			healthLine := ui.SHeadDim.Render(i18n.T("usage.health.label")) +
+				ui.SDim.Render("peak ") + ui.SBold.Render(usage.FmtTokens(rep.Health.PeakContext)) +
+				ui.SDim.Render(fmt.Sprintf(" · ≥150k %.0f%% · ≥300k %.0f%% · ", pct150, pct300)) +
+				missStyle.Render(fmt.Sprintf("cache-miss %d", rep.Health.CacheMissCalls))
+			if rep.Health.MediaHighCtxCalls > 0 {
+				healthLine += ui.SDim.Render(" · ") + ui.SAmberB.Render(fmt.Sprintf("media≥180k %dt (%d convs)", rep.Health.MediaHighCtxCalls, rep.Health.MediaHighCtxConvs))
+			}
+			body.WriteString("  " + healthLine + "\n")
 		}
 		body.WriteString(ui.Hairline(innerW) + "\n")
 
@@ -1740,6 +1759,24 @@ func cmdDoctor(v *vault.Vault, args []string) int {
 			sessions.FmtBytes(diskRep.LogsBytes))
 		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.disk"), ui.SDim.Render(diskDetail)))
 	}
+	chSt := inspectChromeReadiness(0)
+	if chSt.Ready {
+		chDetail := fmt.Sprintf("Chrome v%s (>=%d) · npx ok", chSt.BrowserVersion, minAgyBrowserChromeMajor)
+		if chSt.CDPConnected {
+			chDetail += fmt.Sprintf(" · CDP live (%d tabs)", chSt.CDPTabs)
+		} else {
+			chDetail += " · run `agy-pro chrome inspect`"
+		}
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SGood.Render("✓"), i18n.T("doctor.chrome"), ui.SDim.Render(chDetail)))
+	} else {
+		chDetail := "install Chrome v144+ & Node.js (npx) for `/browser`"
+		if chSt.BrowserPath != "" && !chSt.VersionOK && chSt.BrowserVersion != "" {
+			chDetail = fmt.Sprintf("Chrome v%s < %d (upgrade Chrome for `/browser`)", chSt.BrowserVersion, minAgyBrowserChromeMajor)
+		} else if !chSt.NpxOK {
+			chDetail = "npx missing from PATH (needed for `/browser` chrome-devtools-mcp)"
+		}
+		envLines = append(envLines, fmt.Sprintf("  %s %s %s", ui.SAmber.Render("!"), i18n.T("doctor.chrome"), ui.SDim.Render(chDetail)))
+	}
 
 	var acctLines []string
 	if len(order) == 0 {
@@ -1917,6 +1954,68 @@ func isPrintModeArgs(args []string) bool {
 	return false
 }
 
+func extractCLIModel(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "--model" && i+1 < len(args) {
+			return strings.TrimSpace(args[i+1])
+		}
+		if strings.HasPrefix(a, "--model=") {
+			return strings.TrimSpace(strings.TrimPrefix(a, "--model="))
+		}
+	}
+	return ""
+}
+
+// pickLaunchAccount chooses the best starting account for launching agy or Desktop without
+// ever hard-blocking launch when Gemini (or even both pools) are exhausted or cooling:
+//  1. If --model explicitly targets Claude/GPT, try PoolClaude first.
+//  2. Otherwise try PoolGemini via router.Pick.
+//  3. If Gemini is exhausted across all accounts, fall back to an account with remaining
+//     Claude/GPT quota (with a clear amber notice).
+//  4. If both pools are exhausted/cooling, warn cleanly (including soonest reset) and still
+//     fall back to the active/first account so the user can open/create conversations.
+func pickLaunchAccount(
+	order []string,
+	accounts map[string]*vault.Account,
+	st *vault.State,
+	quotas map[string]*vault.Quota,
+	agyArgs []string,
+	forceNext bool,
+	reservePct float64,
+	now float64,
+) (picked string, reason string, warnMsg string) {
+	if len(order) == 0 {
+		return "", "pool-empty", ""
+	}
+	masked := ui.MaskEnabled()
+	if cliModel := extractCLIModel(agyArgs); cliModel != "" && router.ClassifyModelPool(cliModel) == router.PoolClaude {
+		if cp, cr := router.PickForPool(order, st.Active, router.PoolClaude, st, quotas, forceNext, reservePct, now); cp != "" {
+			return cp, cr, ""
+		}
+	}
+
+	p, r := router.Pick(order, st, quotas, forceNext, reservePct, now)
+	if p != "" {
+		return p, r, ""
+	}
+
+	// Gemini pool is exhausted/cooling across all accounts; check whether Claude/GPT still has quota.
+	if cp, _ := router.PickForPool(order, st.Active, router.PoolClaude, st, quotas, forceNext, reservePct, now); cp != "" {
+		return cp, "claude-fallback", i18n.T("run.gemini_exhausted_claude_ok", r, ui.DisplayEmail(cp, masked))
+	}
+
+	// Both pools are exhausted/cooling: warn clearly but never block launching agy.
+	fallback := order[0]
+	if st != nil && st.Active != "" && accounts[st.Active] != nil {
+		fallback = st.Active
+	}
+	return fallback, "exhausted-continue", i18n.T("run.all_exhausted_continue", r, ui.DisplayEmail(fallback, masked))
+}
+
 func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 	if opts.flagErr != "" {
 		fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), opts.flagErr)
@@ -1957,10 +2056,9 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 		})
 	} else {
 		oldActive := st.Active
-		picked, reason := router.Pick(order, st, quotas, opts.forceNext, reservePct, now)
-		if picked == "" {
-			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), reason)
-			return 2
+		picked, reason, warnMsg := pickLaunchAccount(order, accounts, st, quotas, agyArgs, opts.forceNext, reservePct, now)
+		if warnMsg != "" {
+			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), warnMsg)
 		}
 		currentEmail = picked
 		if opts.forceNext && oldActive != "" && oldActive != currentEmail {
@@ -1998,10 +2096,9 @@ func cmdRun(v *vault.Vault, agyArgs []string, opts runOptions) int {
 		now = float64(time.Now().UnixNano()) / 1e9
 		quotas = quota.Effective(st, now)
 		if opts.explicitAccount == "" {
-			picked, reason := router.Pick(order, st, quotas, false, reservePct, now)
-			if picked == "" {
-				fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), reason)
-				return 2
+			picked, _, warnMsg := pickLaunchAccount(order, accounts, st, quotas, agyArgs, false, reservePct, now)
+			if warnMsg != "" {
+				fmt.Fprintf(os.Stderr, "%s %s\n", ui.SAmberB.Render("!"), warnMsg)
 			}
 			currentEmail = picked
 			_ = v.UpdateState(func(s *vault.State) {
@@ -2550,6 +2647,8 @@ func runCLI(argv []string, stateDir string) int {
 		return cmdColab(v, rest)
 	case "web":
 		return cmdWeb(v, rest)
+	case "chrome":
+		return cmdChrome(v, rest)
 	case "app":
 		return cmdApp(v, rest)
 	case "mcp":

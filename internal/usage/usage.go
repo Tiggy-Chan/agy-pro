@@ -1,8 +1,10 @@
 package usage
 
 import (
+	"bufio"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -160,11 +162,23 @@ func RollupModels(models []ModelRow, maxRows int, otherLabel func(count int) str
 }
 
 type SessionRow struct {
-	ConvID    string
-	Title     string
-	Workspace string
-	Stats     BucketStats
-	LastAt    time.Time
+	ConvID      string
+	Title       string
+	Workspace   string
+	Stats       BucketStats
+	LastAt      time.Time
+	PeakContext int64
+	Turns180k   int
+	HasMedia    bool
+}
+
+type ContextHealth struct {
+	PeakContext       int64 `json:"peak_context_tokens"`
+	Calls150k         int   `json:"calls_ge_150k"`
+	Calls300k         int   `json:"calls_ge_300k"`
+	CacheMissCalls    int   `json:"cache_miss_calls"`
+	MediaHighCtxCalls int   `json:"media_ge_180k_calls"`
+	MediaHighCtxConvs int   `json:"media_ge_180k_convs"`
 }
 
 type WorkspaceRow struct {
@@ -184,6 +198,7 @@ type Report struct {
 	Range       RangeKind
 	RangeLabel  string
 	Total       BucketStats
+	Health      ContextHealth
 	ActiveConvs int
 	ByModel     []ModelRow
 	BySession   []SessionRow
@@ -290,6 +305,12 @@ func MergeReports(rk RangeKind, reports ...Report) Report {
 			out.RangeLabel = r.RangeLabel
 		}
 		addStats(&out.Total, r.Total)
+		if r.Health.PeakContext > out.Health.PeakContext {
+			out.Health.PeakContext = r.Health.PeakContext
+		}
+		out.Health.Calls150k += r.Health.Calls150k
+		out.Health.Calls300k += r.Health.Calls300k
+		out.Health.CacheMissCalls += r.Health.CacheMissCalls
 		out.ScannedDBs += r.ScannedDBs
 		out.ElapsedMs += r.ElapsedMs
 		for _, mr := range r.ByModel {
@@ -303,6 +324,11 @@ func MergeReports(rk RangeKind, reports ...Report) Report {
 				if sr.LastAt.After(existing.LastAt) {
 					existing.LastAt = sr.LastAt
 				}
+				if sr.PeakContext > existing.PeakContext {
+					existing.PeakContext = sr.PeakContext
+				}
+				existing.Turns180k += sr.Turns180k
+				existing.HasMedia = existing.HasMedia || sr.HasMedia
 				continue
 			}
 			cp := sr
@@ -330,6 +356,10 @@ func MergeReports(rk RangeKind, reports ...Report) Report {
 	}
 
 	for _, sr := range sessMap {
+		if sr.HasMedia && sr.Turns180k > 0 {
+			out.Health.MediaHighCtxConvs++
+			out.Health.MediaHighCtxCalls += sr.Turns180k
+		}
 		allSess = append(allSess, *sr)
 	}
 	out.ActiveConvs = len(allSess)
@@ -895,6 +925,19 @@ func (s *Scanner) ScanWindow(w Window, now time.Time) Report {
 				continue
 			}
 			rep.Total.Add(rec)
+			ctxTok := rec.Input + rec.CacheRead + rec.CacheWrite
+			if ctxTok > rep.Health.PeakContext {
+				rep.Health.PeakContext = ctxTok
+			}
+			if ctxTok >= 150000 {
+				rep.Health.Calls150k++
+			}
+			if ctxTok >= 300000 {
+				rep.Health.Calls300k++
+			}
+			if ctxTok >= 25000 && float64(rec.CacheRead)/float64(ctxTok) < 0.50 {
+				rep.Health.CacheMissCalls++
+			}
 			ms, ok := byModel[rec.Model]
 			if !ok {
 				ms = &BucketStats{}
@@ -917,6 +960,12 @@ func (s *Scanner) ScanWindow(w Window, now time.Time) Report {
 				bySession[rootID] = sr
 			}
 			sr.Stats.Add(rec)
+			if ctxTok > sr.PeakContext {
+				sr.PeakContext = ctxTok
+			}
+			if ctxTok >= 180000 {
+				sr.Turns180k++
+			}
 			if rec.Timestamp > sr.LastAt.Unix() {
 				sr.LastAt = time.Unix(rec.Timestamp, 0)
 			}
@@ -952,8 +1001,14 @@ func (s *Scanner) ScanWindow(w Window, now time.Time) Report {
 		return rep.ByModel[i].Model < rep.ByModel[j].Model
 	})
 
+	brainDir := filepath.Join(filepath.Dir(s.convDir), "brain")
 	rep.BySession = make([]SessionRow, 0, len(bySession))
 	for _, sr := range bySession {
+		if sr.Turns180k > 0 && detectSessionMedia(brainDir, sr.ConvID) {
+			sr.HasMedia = true
+			rep.Health.MediaHighCtxConvs++
+			rep.Health.MediaHighCtxCalls += sr.Turns180k
+		}
 		rep.BySession = append(rep.BySession, *sr)
 	}
 	sort.Slice(rep.BySession, func(i, j int) bool {
@@ -978,4 +1033,36 @@ func (s *Scanner) ScanWindow(w Window, now time.Time) Report {
 
 	rep.ElapsedMs = time.Since(t0).Milliseconds()
 	return rep
+}
+
+// detectSessionMedia checks whether a conversation loaded images/media (user attachments or
+// read_file media calls). Bounded to lightweight directory stat + <=2 MiB transcript scan.
+func detectSessionMedia(brainDir, convID string) bool {
+	if brainDir == "" || convID == "" {
+		return false
+	}
+	convBrain := filepath.Join(brainDir, convID)
+	if entries, err := os.ReadDir(filepath.Join(convBrain, ".user_uploaded")); err == nil && len(entries) > 0 {
+		return true
+	}
+	f, err := os.Open(filepath.Join(convBrain, ".system_generated", "logs", "transcript.jsonl"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(io.LimitReader(f, 2<<20))
+	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.Contains(line, "uploaded_media") {
+			return true
+		}
+		if strings.Contains(line, "read_file") {
+			low := strings.ToLower(line)
+			if strings.Contains(low, ".png") || strings.Contains(low, ".jpg") || strings.Contains(low, ".jpeg") || strings.Contains(low, ".webp") {
+				return true
+			}
+		}
+	}
+	return false
 }

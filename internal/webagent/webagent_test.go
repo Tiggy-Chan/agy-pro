@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -679,9 +682,16 @@ func TestCDPMockLiveQuotaProbeAndToolBridgeEndToEnd(t *testing.T) {
 }
 
 func TestDetectWebSubscriptionPlanIgnoresUltraUpsell(t *testing.T) {
-	body := "发起新对话\n用量限额\nPRO\n方案的用量限额决定你在一段时间内可享受的 Gemini 用量。\n当前用量\n已使用 5%\n每周限额\n已使用 3%\n使用 AI Ultra，用量限额更高"
+	body := "发起新对话\n用量限额\nPRO\n方案的用量限额决定你在一段时间内可享受的 Gemini 用量。\n当前用量\ninfo\n已使用 5%\n重置时间：17:29\n每周限额\n已使用 3%\n重置时间：12月15日11:29\n使用 AI Ultra，用量限额更高"
 	if got := detectWebSubscriptionPlan(body); got != "Google AI Pro" {
 		t.Fatalf("expected Google AI Pro despite Ultra upsell banner, got %q", got)
+	}
+	parsed := ParseUsagePageText(body, "https://gemini.google.com/u/0/usage", "pro@example.com", nil, 1796978000)
+	if parsed.H5Rem == nil || *parsed.H5Rem != 95 {
+		t.Fatalf("expected 5h remaining 95%% from 当前用量, got %v", parsed.H5Rem)
+	}
+	if parsed.D7Rem == nil || *parsed.D7Rem != 97 {
+		t.Fatalf("expected weekly remaining 97%% from 每周限额, got %v", parsed.D7Rem)
 	}
 	ultraBody := "Usage\nGoogle AI Ultra\n5-hour window\n80% remaining"
 	if got := detectWebSubscriptionPlan(ultraBody); got != "Google AI Ultra" {
@@ -711,5 +721,508 @@ func TestNormalizeNativeToolAndImagePath(t *testing.T) {
 	p2 := resolveImageOutputPath(filepath.Join(dir, "out.png"), "webn-abcd", 1, 2, ".png")
 	if filepath.Base(p2) != "out_2.png" {
 		t.Fatalf("unexpected multi-image path: %s", p2)
+	}
+}
+
+func TestNativeExclusiveCapabilitiesHelpersAndSecretGuard(t *testing.T) {
+	if got := NormalizeNativeTool("veo"); got != NativeToolVideo {
+		t.Fatalf("NormalizeNativeTool(veo) = %q", got)
+	}
+	if got := NormalizeNativeTool("制作视频"); got != NativeToolVideo {
+		t.Fatalf("NormalizeNativeTool(制作视频) = %q", got)
+	}
+	if got := NormalizeNativeTool("lyria"); got != NativeToolMusic {
+		t.Fatalf("NormalizeNativeTool(lyria) = %q", got)
+	}
+	if got := NormalizeNativeTool("制作音乐"); got != NativeToolMusic {
+		t.Fatalf("NormalizeNativeTool(制作音乐) = %q", got)
+	}
+	if got := NormalizeNativeTool("任务"); got != NativeToolTask {
+		t.Fatalf("NormalizeNativeTool(任务) = %q", got)
+	}
+	if got := NormalizeNativeTool("task_mode"); got != NativeToolTask {
+		t.Fatalf("NormalizeNativeTool(task_mode) = %q", got)
+	}
+
+	// Sensitive upload guard must block credentials & keys while allowing normal media/docs.
+	for _, bad := range []string{".env", "/proj/.env.production", "/home/u/.ssh/id_rsa", "tls/server.key", "cert.pem", "credentials.json", "token.json"} {
+		if !isSensitiveUploadPath(bad) {
+			t.Fatalf("expected isSensitiveUploadPath(%q) = true", bad)
+		}
+	}
+	for _, okFile := range []string{"demo.mp4", "meeting.wav", "architecture.pdf", "main.go", "diagram.png"} {
+		if isSensitiveUploadPath(okFile) {
+			t.Fatalf("expected isSensitiveUploadPath(%q) = false", okFile)
+		}
+	}
+
+	// Extension @-mention normalization and deduplication.
+	p1 := applyWebExtensions("Summarize this talk https://youtu.be/abc", []string{"youtube", "yt"})
+	if p1 != "@YouTube Summarize this talk https://youtu.be/abc" {
+		t.Fatalf("unexpected applyWebExtensions(youtube): %q", p1)
+	}
+	p2 := applyWebExtensions("Check @Gmail for invoice", []string{"gmail", "drive"})
+	if p2 != "@Google Drive Check @Gmail for invoice" {
+		t.Fatalf("unexpected applyWebExtensions(dedup): %q", p2)
+	}
+
+	// Gem URL resolution and domain safety check.
+	g1, err := resolveGemURL("storybook", 2)
+	if err != nil || g1 != "https://gemini.google.com/u/2/gem/storybook" {
+		t.Fatalf("resolveGemURL(storybook, 2) = %q, %v", g1, err)
+	}
+	g2, err := resolveGemURL("https://gemini.google.com/gem/abc123", 1)
+	if err != nil || g2 != "https://gemini.google.com/u/1/gem/abc123" {
+		t.Fatalf("resolveGemURL(full, 1) = %q, %v", g2, err)
+	}
+	if _, err := resolveGemURL("https://evil.example.com/gem/abc", 0); err == nil {
+		t.Fatalf("expected resolveGemURL to reject non-gemini.google.com host")
+	}
+
+	// Image full-res URL upgrade.
+	if got := upgradeGoogleImageURL("https://lh3.googleusercontent.com/gg/abc=s512-rj"); got != "https://lh3.googleusercontent.com/gg/abc=s0" {
+		t.Fatalf("upgradeGoogleImageURL = %q", got)
+	}
+	if got := upgradeGoogleImageURL("https://example.com/img=s512"); got != "https://example.com/img=s512" {
+		t.Fatalf("non-google URL should not be modified: %q", got)
+	}
+
+	// Media extension detection.
+	if ext := mediaExtFromMime("video", "video/mp4"); ext != ".mp4" {
+		t.Fatalf("mediaExtFromMime(video/mp4) = %q", ext)
+	}
+	if ext := mediaExtFromMime("audio", "audio/wav"); ext != ".wav" {
+		t.Fatalf("mediaExtFromMime(audio/wav) = %q", ext)
+	}
+}
+
+func TestRunNativeCanvasExtractionContinueTaskAndTabCleanup(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	_ = store.UpdateState(func(st *WebState) {
+		st.Accounts = []*WebQuota{{Account: "pro@example.com", AuthUser: 1, Plan: "Google AI Pro", H5Rem: floatPtr(90), D7Rem: floatPtr(95)}}
+	})
+
+	var mu sync.Mutex
+	var openedURLs []string
+	var closedIDs []string
+	promptCount := 0
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/json/version":
+			_ = json.NewEncoder(w).Encode(CDPVersion{Browser: "Chrome/Test"})
+		case r.URL.Path == "/json/list":
+			_ = json.NewEncoder(w).Encode([]CDPTarget{})
+		case r.URL.Path == "/json/new":
+			mu.Lock()
+			rawQ, _ := url.QueryUnescape(r.URL.RawQuery)
+			openedURLs = append(openedURLs, rawQ)
+			tabID := fmt.Sprintf("tab-%d", len(openedURLs))
+			mu.Unlock()
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/" + tabID
+			_ = json.NewEncoder(w).Encode(CDPTarget{ID: tabID, Type: "page", URL: rawQ, WebSocketDebuggerURL: wsURL})
+		case strings.HasPrefix(r.URL.Path, "/json/activate/"):
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(r.URL.Path, "/json/close/"):
+			mu.Lock()
+			closedIDs = append(closedIDs, strings.TrimPrefix(r.URL.Path, "/json/close/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(r.URL.Path, "/ws/"):
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			for {
+				var msg struct {
+					ID     int64           `json:"id"`
+					Method string          `json:"method"`
+					Params json.RawMessage `json:"params"`
+				}
+				if err := conn.ReadJSON(&msg); err != nil {
+					return
+				}
+				replyVal := func(v any) {
+					_ = conn.WriteJSON(map[string]any{
+						"id":     msg.ID,
+						"result": map[string]any{"result": map[string]any{"value": v}},
+					})
+				}
+				switch msg.Method {
+				case "Page.enable", "Input.dispatchKeyEvent", "Browser.grantPermissions":
+					_ = conn.WriteJSON(map[string]any{"id": msg.ID, "result": map[string]any{}})
+				case "Input.insertText":
+					mu.Lock()
+					promptCount++
+					mu.Unlock()
+					_ = conn.WriteJSON(map[string]any{"id": msg.ID, "result": map[string]any{}})
+				case "Runtime.evaluate":
+					var p struct {
+						Expression string `json:"expression"`
+					}
+					_ = json.Unmarshal(msg.Params, &p)
+					expr := p.Expression
+					switch {
+					case strings.Contains(expr, "has_editor"):
+						replyVal(map[string]any{"url": "https://gemini.google.com/u/1/app/chat-xyz", "has_editor": true, "body_sample": ""})
+					case strings.Contains(expr, "上传和工具") || strings.Contains(expr, "cdk-overlay-container") || strings.Contains(expr, "execCommand") || strings.Contains(expr, "send-button"):
+						replyVal(true)
+					case strings.Contains(expr, "code-immersive-panel"):
+						replyVal(map[string]any{"title": "Dashboard.html", "content": "<html><body>Canvas OK</body></html>"})
+					case expr == "location.href":
+						replyVal("https://gemini.google.com/u/1/app/chat-xyz")
+					case strings.Contains(expr, "last_text"):
+						mu.Lock()
+						c := promptCount
+						mu.Unlock()
+						replyVal(map[string]any{"count": c, "last_text": "Created in Canvas!", "generating": false, "body_sample": ""})
+					default:
+						replyVal(true)
+					}
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	outFile := filepath.Join(dir, "canvas_out.html")
+	res1, err := RunNative(context.Background(), store, NativeRequest{
+		Prompt: "Build a dashboard",
+		Tool:   NativeToolCanvas,
+		SaveTo: outFile,
+		CDPURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RunNative(canvas) failed: %v", err)
+	}
+	if res1.CanvasTitle != "Dashboard.html" || !strings.Contains(res1.CanvasContent, "Canvas OK") {
+		t.Fatalf("expected Canvas artifact extracted, got title=%q content=%q", res1.CanvasTitle, res1.CanvasContent)
+	}
+	if savedBytes, err := os.ReadFile(outFile); err != nil || !strings.Contains(string(savedBytes), "Canvas OK") {
+		t.Fatalf("expected SaveTo to contain CanvasContent, got %q err=%v", string(savedBytes), err)
+	}
+	if res1.PageURL != "https://gemini.google.com/u/1/app/chat-xyz" {
+		t.Fatalf("expected PageURL captured, got %q", res1.PageURL)
+	}
+
+	// Second call continues the exact same chat via ContinueTask without specifying Account or ChatURL.
+	res2, err := RunNative(context.Background(), store, NativeRequest{
+		Prompt:       "Add dark mode",
+		ContinueTask: res1.TaskID,
+		CDPURL:       srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RunNative(continue_task) failed: %v", err)
+	}
+	if res2.AuthUser != 1 {
+		t.Fatalf("expected ContinueTask to preserve AuthUser=1, got %d", res2.AuthUser)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(openedURLs) != 2 || openedURLs[1] != "https://gemini.google.com/u/1/app/chat-xyz" {
+		t.Fatalf("expected second tab to open saved chat URL, got %v", openedURLs)
+	}
+	if len(closedIDs) != 2 {
+		t.Fatalf("expected both ephemeral tabs closed cleanly, got closedIDs=%v", closedIDs)
+	}
+}
+
+func TestStartNativeAsyncValidationFailureAndCancelPreservation(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	orch := NewOrchestrator(store)
+	waitFalse := false
+
+	// 1. Invalid continue_task must fail synchronously (no zombie TaskRunning created).
+	if _, _, err := orch.StartNative(context.Background(), NativeRequest{
+		Prompt:       "Follow up",
+		ContinueTask: "webn-doesnotexist",
+		Wait:         &waitFalse,
+	}); err == nil {
+		t.Fatalf("expected StartNative(wait=false) with unknown continue_task to fail synchronously")
+	}
+	if len(store.LoadState().Tasks) != 0 {
+		t.Fatalf("expected 0 tasks persisted on validation failure, got %d", len(store.LoadState().Tasks))
+	}
+
+	// 2. Early background failure (ErrWebLoginRequired) must transition to TaskNeedsHuman, not stick in TaskRunning.
+	_, taskLogin, err := orch.StartNative(context.Background(), NativeRequest{
+		Prompt: "Hello",
+		CDPURL: "http://127.0.0.1:1", // unreachable port + empty profile => ErrWebLoginRequired
+		Wait:   &waitFalse,
+	})
+	if err != nil || taskLogin == nil {
+		t.Fatalf("expected async task launch, got task=%v err=%v", taskLogin, err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	var finalLogin *DelegateTask
+	for time.Now().Before(deadline) {
+		finalLogin = store.FindTask(taskLogin.ID)
+		if finalLogin != nil && finalLogin.Status != TaskRunning {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if finalLogin == nil || finalLogin.Status != TaskNeedsHuman {
+		t.Fatalf("expected early login failure to transition task to needs_human, got %+v", finalLogin)
+	}
+
+	// 3. Cancelling an in-flight async native task must preserve TaskCancelled (never overwritten as TaskFailed).
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/json/version":
+			_ = json.NewEncoder(w).Encode(CDPVersion{Browser: "Chrome/Test"})
+		case r.URL.Path == "/json/list":
+			_ = json.NewEncoder(w).Encode([]CDPTarget{})
+		case r.URL.Path == "/json/new":
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/cancel-tab"
+			_ = json.NewEncoder(w).Encode(CDPTarget{ID: "cancel-tab", Type: "page", URL: GeminiAppURL, WebSocketDebuggerURL: wsURL})
+		case strings.HasPrefix(r.URL.Path, "/json/activate/"), strings.HasPrefix(r.URL.Path, "/json/close/"):
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(r.URL.Path, "/ws/"):
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			for {
+				var msg struct {
+					ID     int64           `json:"id"`
+					Method string          `json:"method"`
+					Params json.RawMessage `json:"params"`
+				}
+				if err := conn.ReadJSON(&msg); err != nil {
+					return
+				}
+				replyVal := func(v any) {
+					_ = conn.WriteJSON(map[string]any{
+						"id":     msg.ID,
+						"result": map[string]any{"result": map[string]any{"value": v}},
+					})
+				}
+				switch msg.Method {
+				case "Page.enable", "Input.dispatchKeyEvent", "Input.insertText":
+					_ = conn.WriteJSON(map[string]any{"id": msg.ID, "result": map[string]any{}})
+				case "Runtime.evaluate":
+					var p struct {
+						Expression string `json:"expression"`
+					}
+					_ = json.Unmarshal(msg.Params, &p)
+					switch {
+					case strings.Contains(p.Expression, "has_editor"):
+						replyVal(map[string]any{"url": GeminiAppURL, "has_editor": true, "body_sample": ""})
+					case strings.Contains(p.Expression, "last_text"):
+						// Stay generating forever until cancelled.
+						replyVal(map[string]any{"count": 1, "last_text": "still generating...", "generating": true, "body_sample": ""})
+					default:
+						replyVal(true)
+					}
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	_, cancelTask, err := orch.StartNative(context.Background(), NativeRequest{
+		Prompt: "Long running query",
+		CDPURL: srv.URL,
+		Wait:   &waitFalse,
+	})
+	if err != nil || cancelTask == nil {
+		t.Fatalf("expected async task launch for cancel test, got err=%v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if !orch.Cancel(cancelTask.ID) {
+		t.Fatalf("expected Cancel(%s) to return true", cancelTask.ID)
+	}
+	// Wait for background goroutine teardown to complete and verify TaskCancelled is preserved.
+	time.Sleep(500 * time.Millisecond)
+	gotCancelled := store.FindTask(cancelTask.ID)
+	if gotCancelled == nil || gotCancelled.Status != TaskCancelled {
+		t.Fatalf("expected cancelled task to remain %q, got %+v", TaskCancelled, gotCancelled)
+	}
+}
+
+func TestSecretUploadGuardSymlinkAndStreamingMediaDownload(t *testing.T) {
+	dir := t.TempDir()
+
+	// Symlink aliasing a secret file must be rejected.
+	secretFile := filepath.Join(dir, ".env.local")
+	if err := os.WriteFile(secretFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	aliasLink := filepath.Join(dir, "innocent.txt")
+	if err := os.Symlink(secretFile, aliasLink); err == nil {
+		if _, err := validateNativeFiles([]string{aliasLink}); err == nil {
+			t.Fatalf("expected symlink to .env.local to be blocked by validateNativeFiles")
+		}
+	}
+	for _, sensitive := range []string{"/home/u/.aws/credentials", "/home/u/.kube/config", "/home/u/.ssh/authorized_keys", "service-account-prod.json"} {
+		if !isSensitiveUploadPath(sensitive) {
+			t.Fatalf("expected isSensitiveUploadPath(%q) = true", sensitive)
+		}
+	}
+
+	// acquireCDPSubmitLock must honor context cancellation instead of deadlocking.
+	release, err := acquireCDPSubmitLock(context.Background(), "http://127.0.0.1:9999")
+	if err != nil {
+		t.Fatalf("acquireCDPSubmitLock: %v", err)
+	}
+	cCtx, cCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cCancel()
+	if _, err := acquireCDPSubmitLock(cCtx, "http://127.0.0.1:9999"); !errors.Is(err, context.DeadlineExceeded) {
+		release()
+		t.Fatalf("expected DeadlineExceeded while lock held, got %v", err)
+	}
+	release()
+
+	// Streaming Go HTTP media download must send CDP cookies, save valid MP4, and reject HTML error pages.
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.mp4":
+			if !strings.Contains(r.Header.Get("Cookie"), "SID=secret-cookie") {
+				http.Error(w, "missing cookie", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("FAKE-MP4-BYTES"))
+		case "/html-err.mp4":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html>login required</html>"))
+		}
+	}))
+	defer mediaSrv.Close()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	cdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var msg struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			if msg.Method == "Network.getCookies" {
+				_ = conn.WriteJSON(map[string]any{
+					"id": msg.ID,
+					"result": map[string]any{
+						"cookies": []map[string]any{{"name": "SID", "value": "secret-cookie"}},
+					},
+				})
+			}
+		}
+	}))
+	defer cdpSrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(cdpSrv.URL, "http")
+	sess, err := DialCDP(context.Background(), wsURL)
+	if err != nil {
+		t.Fatalf("DialCDP: %v", err)
+	}
+	defer sess.Close()
+
+	outMP4 := filepath.Join(dir, "veo_out.mp4")
+	gotPath, err := streamAuthenticatedMediaToDisk(context.Background(), sess, mediaSrv.URL+"/ok.mp4", "video", "video/mp4", outMP4, "webn-test", 0, 1)
+	if err != nil || gotPath != outMP4 {
+		t.Fatalf("streamAuthenticatedMediaToDisk(ok.mp4) failed: path=%q err=%v", gotPath, err)
+	}
+	raw, _ := os.ReadFile(outMP4)
+	if string(raw) != "FAKE-MP4-BYTES" {
+		t.Fatalf("unexpected streamed mp4 payload: %q", string(raw))
+	}
+
+	if _, err := streamAuthenticatedMediaToDisk(context.Background(), sess, mediaSrv.URL+"/html-err.mp4", "video", "video/mp4", filepath.Join(dir, "bad.mp4"), "webn-test", 0, 1); err == nil {
+		t.Fatalf("expected HTML payload to be rejected by streamAuthenticatedMediaToDisk")
+	}
+
+	// Artifact badges formatting for CLI/TUI task tables.
+	if got := FormatTaskArtifactBadges(&DelegateTask{SavedVideos: []string{"/a.mp4"}, Sources: []string{"https://x"}}); got != "vid:1 src:1" {
+		t.Fatalf("FormatTaskArtifactBadges = %q", got)
+	}
+	if got := FormatTaskArtifactBadges(&DelegateTask{CanvasTitle: "App.html", SavedTo: "/tmp/app.html"}); got != "canvas saved" {
+		t.Fatalf("FormatTaskArtifactBadges(canvas) = %q", got)
+	}
+}
+
+func TestLooksLikeLoadedUsagePageIgnoresIndeterminateSpinner(t *testing.T) {
+	sidebarOnly := "Gemini · 发起新对话 · 全部 · Metric Summary Request · Friendly Greeting · 仿生人大模型情商评测基准"
+	indeterminate := []progressDOM{{Label: "", HasValue: false, HasWidth: false}}
+	if looksLikeLoadedUsagePage(sidebarOnly, indeterminate) {
+		t.Fatalf("indeterminate loading progressbar should not mark usage page as loaded")
+	}
+	determinate := []progressDOM{{Label: "5-Hour Window", ValueNow: 91, ValueMax: 100, HasValue: true}}
+	if !looksLikeLoadedUsagePage(sidebarOnly, determinate) {
+		t.Fatalf("determinate progressbar with body should mark usage page as loaded")
+	}
+}
+
+func TestHasNewReplyStartedIgnoresStalePreviousTurn(t *testing.T) {
+	prev := geminiReplyState{Count: 4, MRCount: 1, LastText: "Paris"}
+	same := geminiReplyState{Count: 4, MRCount: 1, LastText: "Paris"}
+	if hasNewReplyStarted(same, prev, same.LastText) {
+		t.Fatalf("identical previous turn state must not trigger startedReply")
+	}
+	newMR := geminiReplyState{Count: 5, MRCount: 2, LastText: ""}
+	if !hasNewReplyStarted(newMR, prev, newMR.LastText) {
+		t.Fatalf("incremented MRCount should trigger startedReply")
+	}
+	changedText := geminiReplyState{Count: 4, MRCount: 1, LastText: "France."}
+	if !hasNewReplyStarted(changedText, prev, changedText.LastText) {
+		t.Fatalf("changed reply text should trigger startedReply")
+	}
+}
+
+func TestNativeToolChipKeywords(t *testing.T) {
+	for _, tc := range []struct {
+		tool NativeTool
+		want string
+	}{
+		{NativeToolDeepResearch, "deep research"},
+		{NativeToolCanvas, "canvas"},
+		{NativeToolVideo, "veo"},
+		{NativeToolMusic, "lyria"},
+		{NativeToolImage, "imagen"},
+	} {
+		kws := nativeToolChipKeywords(tc.tool)
+		found := false
+		for _, k := range kws {
+			if k == tc.want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("nativeToolChipKeywords(%q) = %v, missing %q", tc.tool, kws, tc.want)
+		}
+	}
+}
+
+func TestParseBridgeToolCallsAndFinalReportUnfencedDOM(t *testing.T) {
+	domToolReply := "代码段\n{\"tool\":\"batch_read\",\"args\":{\"paths\":[\"internal/webagent/types.go\"]}}\n"
+	calls := ParseBridgeToolCalls(domToolReply)
+	if len(calls) != 1 || calls[0].Tool != "batch_read" {
+		t.Fatalf("expected 1 unfenced batch_read tool call, got %+v", calls)
+	}
+	if _, ok := extractExplicitFinalReport(domToolReply, "web-1"); ok {
+		t.Fatalf("tool call payload must not be misclassified as final report")
+	}
+
+	domFinalReply := "Code snippet\n{\"status\":\"completed\",\"summary\":\"DefaultCDPPort is 9222\",\"files_changed\":[],\"verification\":\"checked types.go\"}\n"
+	rep, ok := extractExplicitFinalReport(domFinalReply, "web-1")
+	if !ok || rep == nil || rep.Summary != "DefaultCDPPort is 9222" {
+		t.Fatalf("expected unfenced final report, got ok=%v rep=%+v", ok, rep)
 	}
 }
