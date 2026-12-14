@@ -244,6 +244,74 @@ func CloseCDPTarget(ctx context.Context, cdpBaseURL, targetID string) {
 	}
 }
 
+var (
+	activeTabsMu sync.Mutex
+	activeTabs   = map[string]bool{}
+)
+
+func registerActiveTab(id string) {
+	if id == "" {
+		return
+	}
+	activeTabsMu.Lock()
+	activeTabs[id] = true
+	activeTabsMu.Unlock()
+}
+
+func unregisterActiveTab(id string) {
+	if id == "" {
+		return
+	}
+	activeTabsMu.Lock()
+	delete(activeTabs, id)
+	activeTabsMu.Unlock()
+}
+
+// PruneStaleGeminiTabs closes excess idle gemini.google.com tabs left behind by interrupted
+// CLI/MCP invocations while preserving at least keepMax tabs, any in-flight active tabs,
+// DevMode tabs, and at least one browser tab overall so Chrome stays alive.
+func PruneStaleGeminiTabs(ctx context.Context, cdpBaseURL string, keepMax int) int {
+	if keepMax < 1 {
+		keepMax = 1
+	}
+	_, targets, err := DiscoverCDP(ctx, cdpBaseURL)
+	if err != nil {
+		return 0
+	}
+	var pages []CDPTarget
+	var candidates []CDPTarget
+	activeTabsMu.Lock()
+	for _, t := range targets {
+		if t.Type != "page" {
+			continue
+		}
+		pages = append(pages, t)
+		if activeTabs[t.ID] {
+			continue
+		}
+		lu := strings.ToLower(t.URL)
+		if strings.Contains(lu, "gemini.google.com") && !strings.Contains(lu, "/devmode") {
+			candidates = append(candidates, t)
+		}
+	}
+	activeTabsMu.Unlock()
+
+	if len(candidates) <= keepMax || len(pages) <= 1 {
+		return 0
+	}
+	toClose := len(candidates) - keepMax
+	maxSafeClose := len(pages) - 1
+	if toClose > maxSafeClose {
+		toClose = maxSafeClose
+	}
+	closed := 0
+	for i := 0; i < toClose; i++ {
+		CloseCDPTarget(ctx, cdpBaseURL, candidates[i].ID)
+		closed++
+	}
+	return closed
+}
+
 // FindOrOpenTarget finds an existing page tab matching urlPred or opens a new tab at openURL.
 func FindOrOpenTarget(ctx context.Context, cdpBaseURL string, urlPred func(string) bool, openURL string) (*CDPTarget, bool, error) {
 	_, targets, err := DiscoverCDP(ctx, cdpBaseURL)
@@ -612,12 +680,13 @@ func LaunchBrowser(store *Store, opts BrowserLaunchOptions) (binPath string, pid
 		"--user-data-dir=" + profileDir,
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-blink-features=AutomationControlled",
 	}
 	if opts.Headless {
 		args = append(args,
 			"--headless=new",
 			"--disable-gpu",
-			"--window-size=1280,900",
+			"--window-size=1440,900",
 		)
 	}
 	args = append(args, startURL)

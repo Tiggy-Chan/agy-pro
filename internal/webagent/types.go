@@ -229,8 +229,9 @@ type DelegateTask struct {
 	Account          string      `json:"account,omitempty"`
 	AuthUser         int         `json:"auth_user"`
 	FailoverFrom     string      `json:"failover_from,omitempty"`
-	Mode             string      `json:"mode"`  // "devmode" | "chat" | "bridge"
-	Model            string      `json:"model"` // "pro" | "thinking" | "fast" | ""
+	Mode             string      `json:"mode"`                   // "devmode" | "chat" | "bridge"
+	Model            string      `json:"model"`                  // "pro" | "thinking" | "fast" | ""
+	ServedModel      string      `json:"served_model,omitempty"` // verified actual model label served (e.g. "4 Neon")
 	Prompt           string      `json:"prompt"`
 	Workspace        string      `json:"workspace"`
 	ReadOnly         bool        `json:"read_only"`
@@ -251,6 +252,9 @@ type DelegateTask struct {
 	SavedAudio       []string    `json:"saved_audio,omitempty"`
 	CanvasTitle      string      `json:"canvas_title,omitempty"`
 	Sources          []string    `json:"sources,omitempty"`
+	DirectConvID     string      `json:"direct_conv_id,omitempty"`
+	DirectRespID     string      `json:"direct_resp_id,omitempty"`
+	DirectChoiceID   string      `json:"direct_choice_id,omitempty"`
 	NeedsHumanReason string      `json:"needs_human_reason,omitempty"`
 	QuotaNote        string      `json:"quota_note,omitempty"`
 	Error            string      `json:"error,omitempty"`

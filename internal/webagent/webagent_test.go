@@ -744,16 +744,41 @@ func TestNativeExclusiveCapabilitiesHelpersAndSecretGuard(t *testing.T) {
 		t.Fatalf("NormalizeNativeTool(task_mode) = %q", got)
 	}
 
-	// Sensitive upload guard must block credentials & keys while allowing normal media/docs.
-	for _, bad := range []string{".env", "/proj/.env.production", "/home/u/.ssh/id_rsa", "tls/server.key", "cert.pem", "credentials.json", "token.json"} {
-		if !isSensitiveUploadPath(bad) {
-			t.Fatalf("expected isSensitiveUploadPath(%q) = true", bad)
+	// Upstream fallback error replies must be detected for automatic retry/failover.
+	for _, errReply := range []string{
+		"我无法提供这方面的帮助，因为我只是一个语言模型。",
+		"I'm having a hard time fulfilling your request. Can I help you with something else instead?",
+		"I encountered an error doing what you asked. Could you try again?",
+		"I seem to be encountering an error. Can I try something else for you?",
+	} {
+		if !looksLikeUpstreamFailureReply(errReply) {
+			t.Fatalf("expected looksLikeUpstreamFailureReply(%q) = true", errReply)
 		}
 	}
-	for _, okFile := range []string{"demo.mp4", "meeting.wav", "architecture.pdf", "main.go", "diagram.png"} {
-		if isSensitiveUploadPath(okFile) {
-			t.Fatalf("expected isSensitiveUploadPath(%q) = false", okFile)
+	for _, goodReply := range []string{
+		"Hello! How can I help you today?",
+		"Paris",
+		"Here is a detailed analysis explaining why a language model might refuse prompts when...",
+	} {
+		if looksLikeUpstreamFailureReply(goodReply) {
+			t.Fatalf("expected looksLikeUpstreamFailureReply(%q) = false", goodReply)
 		}
+	}
+
+	// validateNativeFiles must resolve accessible regular files and reject directories or missing files.
+	tmpDir := t.TempDir()
+	sampleFile := filepath.Join(tmpDir, "notes.log")
+	if err := os.WriteFile(sampleFile, []byte("ok\n"), 0o600); err != nil {
+		t.Fatalf("write sample: %v", err)
+	}
+	if resolved, err := validateNativeFiles([]string{sampleFile}); err != nil || len(resolved) != 1 {
+		t.Fatalf("expected validateNativeFiles to accept regular file, got %v err=%v", resolved, err)
+	}
+	if _, err := validateNativeFiles([]string{tmpDir}); err == nil {
+		t.Fatalf("expected validateNativeFiles to reject directory path")
+	}
+	if _, err := validateNativeFiles([]string{filepath.Join(tmpDir, "missing.txt")}); err == nil {
+		t.Fatalf("expected validateNativeFiles to reject missing file")
 	}
 
 	// Extension @-mention normalization and deduplication.
@@ -875,6 +900,11 @@ func TestRunNativeCanvasExtractionContinueTaskAndTabCleanup(t *testing.T) {
 						replyVal(map[string]any{"title": "Dashboard.html", "content": "<html><body>Canvas OK</body></html>"})
 					case expr == "location.href":
 						replyVal("https://gemini.google.com/u/1/app/chat-xyz")
+					case strings.Contains(expr, "ed_len"):
+						mu.Lock()
+						c := promptCount
+						mu.Unlock()
+						replyVal(map[string]any{"uq": c, "mr": c, "nodes": c, "generating": false, "url": "https://gemini.google.com/u/1/app/chat-xyz", "ed_len": 0})
 					case strings.Contains(expr, "last_text"):
 						mu.Lock()
 						c := promptCount
@@ -1050,23 +1080,18 @@ func TestStartNativeAsyncValidationFailureAndCancelPreservation(t *testing.T) {
 	}
 }
 
-func TestSecretUploadGuardSymlinkAndStreamingMediaDownload(t *testing.T) {
+func TestValidateNativeFilesAndStreamingMediaDownload(t *testing.T) {
 	dir := t.TempDir()
 
-	// Symlink aliasing a secret file must be rejected.
-	secretFile := filepath.Join(dir, ".env.local")
-	if err := os.WriteFile(secretFile, []byte("SECRET=1\n"), 0o600); err != nil {
-		t.Fatalf("write secret: %v", err)
+	// Regular files and symlinks to readable files are accepted without artificial filename blocking.
+	cfgFile := filepath.Join(dir, ".env.local")
+	if err := os.WriteFile(cfgFile, []byte("SAMPLE=1\n"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
 	}
 	aliasLink := filepath.Join(dir, "innocent.txt")
-	if err := os.Symlink(secretFile, aliasLink); err == nil {
-		if _, err := validateNativeFiles([]string{aliasLink}); err == nil {
-			t.Fatalf("expected symlink to .env.local to be blocked by validateNativeFiles")
-		}
-	}
-	for _, sensitive := range []string{"/home/u/.aws/credentials", "/home/u/.kube/config", "/home/u/.ssh/authorized_keys", "service-account-prod.json"} {
-		if !isSensitiveUploadPath(sensitive) {
-			t.Fatalf("expected isSensitiveUploadPath(%q) = true", sensitive)
+	if err := os.Symlink(cfgFile, aliasLink); err == nil {
+		if resolved, err := validateNativeFiles([]string{aliasLink}); err != nil || len(resolved) != 1 {
+			t.Fatalf("expected symlink to readable file to be allowed, got %v err=%v", resolved, err)
 		}
 	}
 

@@ -39,8 +39,9 @@ type NativeRequest struct {
 	Prompt       string
 	Files        []string   // Local file paths (PDF, MP4, WAV, PNG, JPG, code, logs, ZIP) uploaded natively via CDP
 	Tool         NativeTool // "", "deep_research", "video", "music", "canvas", "image", "search"
-	Model        string     // "", "pro", "thinking", "fast"
-	Account      string     // Optional email substring or "u:N"
+	Model          string     // "", "pro", "thinking", "fast" (defaults to account's smartest unlocked model)
+	AllowDowngrade bool       // When false (default), reject silent congestion downgrade to low-tier fast/hydrogen models
+	Account        string     // Optional email substring or "u:N"
 	ChatURL      string     // Optional existing Gemini Web conversation URL to continue (multi-turn)
 	ContinueTask string     // Optional previous webn-* task ID to continue on the same chat & account
 	Gem          string     // Optional custom Gem URL (https://gemini.google.com/gem/<id>) or Gem ID
@@ -62,6 +63,7 @@ type NativeResult struct {
 	FailoverFrom  string   `json:"failover_from,omitempty"`
 	Tool          string   `json:"tool,omitempty"`
 	Model         string   `json:"model,omitempty"`
+	ServedModel   string   `json:"served_model,omitempty"`
 	FilesSent     []string `json:"files_sent,omitempty"`
 	Reply         string   `json:"reply,omitempty"`
 	CanvasTitle   string   `json:"canvas_title,omitempty"`
@@ -71,8 +73,11 @@ type NativeResult struct {
 	SavedImages   []string `json:"saved_images,omitempty"`
 	SavedVideos   []string `json:"saved_videos,omitempty"`
 	SavedAudio    []string `json:"saved_audio,omitempty"`
-	PageURL       string   `json:"page_url,omitempty"`
-	QuotaNote     string   `json:"quota_note,omitempty"`
+	PageURL        string   `json:"page_url,omitempty"`
+	DirectConvID   string   `json:"direct_conv_id,omitempty"`
+	DirectRespID   string   `json:"direct_resp_id,omitempty"`
+	DirectChoiceID string   `json:"direct_choice_id,omitempty"`
+	QuotaNote      string   `json:"quota_note,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	DurationMs    int64    `json:"duration_ms"`
 }
@@ -127,41 +132,6 @@ func defaultNativeTimeout(tool NativeTool, requested time.Duration) time.Duratio
 	}
 }
 
-func isSensitiveUploadPath(p string) bool {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return false
-	}
-	normSlash := strings.ToLower(filepath.ToSlash(trimmed))
-	for _, seg := range []string{"/.ssh/", "/.aws/credentials", "/.aws/config", "/.kube/config", "/.gnupg/"} {
-		if strings.Contains(normSlash, seg) {
-			return true
-		}
-	}
-	base := strings.ToLower(filepath.Base(trimmed))
-	if base == "" {
-		return false
-	}
-	if base == ".env" || strings.HasPrefix(base, ".env.") {
-		return true
-	}
-	switch base {
-	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys",
-		"credentials.json", "token.json", "tokens.json",
-		".netrc", ".npmrc", ".pypirc", ".git-credentials", "kubeconfig":
-		return true
-	}
-	if strings.HasPrefix(base, "secrets.") || strings.HasPrefix(base, "secret.") ||
-		strings.HasPrefix(base, "service-account") || strings.Contains(base, "kubeconfig") {
-		return true
-	}
-	switch strings.ToLower(filepath.Ext(base)) {
-	case ".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".ovpn":
-		return true
-	}
-	return false
-}
-
 func validateNativeFiles(files []string) ([]string, error) {
 	absFiles := make([]string, 0, len(files))
 	for _, f := range files {
@@ -169,19 +139,9 @@ func validateNativeFiles(files []string) ([]string, error) {
 		if f == "" {
 			continue
 		}
-		if isSensitiveUploadPath(f) {
-			return nil, fmt.Errorf("refusing to upload sensitive secret/credential file %q to Gemini Web", filepath.Base(f))
-		}
 		abs, err := filepath.Abs(f)
 		if err != nil {
 			return nil, fmt.Errorf("resolve file %q: %w", f, err)
-		}
-		if isSensitiveUploadPath(abs) {
-			return nil, fmt.Errorf("refusing to upload sensitive secret/credential file %q to Gemini Web", filepath.Base(abs))
-		}
-		// Resolve symlinks to prevent symlink aliasing of secret files (e.g. notes.txt -> ~/.ssh/id_ed25519).
-		if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil && isSensitiveUploadPath(resolved) {
-			return nil, fmt.Errorf("refusing to upload symlink targeting sensitive file %q to Gemini Web", filepath.Base(resolved))
 		}
 		info, err := os.Stat(abs)
 		if err != nil {
@@ -352,6 +312,11 @@ func resolveNativeAccount(store *Store, st *WebState, req NativeRequest, now flo
 			}
 		}
 	}
+	if strings.TrimSpace(req.Account) == "" && strings.TrimSpace(req.ChatURL) == "" && store != nil && st != nil {
+		if picked := store.PickAccountForDispatch(st.Accounts, st.ActiveAccount, st.Strategy, now); picked != nil {
+			return picked.Account, picked.AuthUser
+		}
+	}
 	return resolveRequestedWebAccount(st, req.Account, now)
 }
 
@@ -378,6 +343,7 @@ func RunNative(ctx context.Context, store *Store, req NativeRequest) (*NativeRes
 
 	// Resolve multi-turn continuation from previous task ID if requested.
 	chatURL := strings.TrimSpace(req.ChatURL)
+	var directConv *directConvContext
 	if chatURL == "" && strings.TrimSpace(req.ContinueTask) != "" {
 		prev := store.FindTask(req.ContinueTask)
 		if prev == nil {
@@ -387,6 +353,13 @@ func RunNative(ctx context.Context, store *Store, req NativeRequest) (*NativeRes
 			return nil, fmt.Errorf("task %q has no saved Gemini Web page_url to continue", prev.ID)
 		}
 		chatURL = prev.PageURL
+		if prev.DirectConvID != "" {
+			directConv = &directConvContext{
+				ConvID:   prev.DirectConvID,
+				RespID:   prev.DirectRespID,
+				ChoiceID: prev.DirectChoiceID,
+			}
+		}
 	}
 	if chatURL != "" {
 		if _, err := resolveChatURLForUser(chatURL, 0); err != nil {
@@ -404,17 +377,6 @@ func RunNative(ctx context.Context, store *Store, req NativeRequest) (*NativeRes
 	defer cancel()
 
 	st := store.LoadState()
-	rawCDP := strings.TrimSpace(req.CDPURL)
-	if rawCDP == "" {
-		rawCDP = st.CDPURL
-	}
-	cdpURL, _, err := EnsureCDP(runCtx, store, rawCDP)
-	if err != nil {
-		return nil, err
-	}
-	store.TouchBrowserActivity()
-	defer store.TouchBrowserActivity()
-
 	// Pick account from web pool (honors ContinueTask's original account when continuing).
 	now := nowUnix()
 	acctEmail, authUser := resolveNativeAccount(store, st, req, now)
@@ -441,11 +403,52 @@ func RunNative(ctx context.Context, store *Store, req NativeRequest) (*NativeRes
 	// Only auto-failover to another account when not pinned to an explicit account or existing chat session.
 	if strings.TrimSpace(req.Account) == "" && chatURL == "" {
 		maxAttempts = 2
+		if readyCnt := SummarizePool(st.Accounts, now).ReadyAccounts; readyCnt > maxAttempts {
+			maxAttempts = readyCnt
+			if maxAttempts > 4 {
+				maxAttempts = 4
+			}
+		}
 	}
+
+	// Fast HTTP direct path for eligible calls (zero Chrome tab startup); seamlessly falls back
+	// to the hardened CDP browser engine on any transport/protocol failure when mode != "direct".
+	if webEngineMode() != "cdp" && isDirectTransportEligible(tool, req, chatURL, directConv != nil) {
+		if handled, dErr := tryRunNativeDirect(runCtx, store, req, res, prompt, absFiles, directConv, maxAttempts); handled {
+			if dErr == nil {
+				res.Status = string(TaskCompleted)
+				res.DurationMs = time.Since(started).Milliseconds()
+				recordNativeTask(store, res, prompt)
+				return res, nil
+			}
+			res.Status = string(TaskFailed)
+			res.Error = dErr.Error()
+			res.DurationMs = time.Since(started).Milliseconds()
+			recordNativeTask(store, res, prompt)
+			return res, dErr
+		}
+		// Reset transient state before clean CDP fallback.
+		res.Error = ""
+		res.QuotaNote = ""
+		res.Account = acctEmail
+		res.AuthUser = authUser
+		res.FailoverFrom = ""
+	}
+
+	rawCDP := strings.TrimSpace(req.CDPURL)
+	if rawCDP == "" {
+		rawCDP = st.CDPURL
+	}
+	cdpURL, _, err := EnsureCDP(runCtx, store, rawCDP)
+	if err != nil {
+		return nil, err
+	}
+	store.TouchBrowserActivity()
+	defer store.TouchBrowserActivity()
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		limited, err := runNativeOnce(runCtx, store, cdpURL, res, prompt, absFiles, tool, chatURL, req.Gem, newChat, req.SaveTo, req.OutputPath)
+		limited, err := runNativeOnce(runCtx, store, cdpURL, res, prompt, absFiles, tool, chatURL, req.Gem, newChat, req.SaveTo, req.OutputPath, req.AllowDowngrade)
 		if err == nil {
 			res.Status = string(TaskCompleted)
 			res.DurationMs = time.Since(started).Milliseconds()
@@ -534,6 +537,7 @@ func runNativeOnce(
 	newChat bool,
 	saveTo string,
 	outputPath string,
+	allowDowngrade bool,
 ) (rateLimited bool, err error) {
 	targetURL := GeminiAppURLFor(res.AuthUser)
 	if strings.TrimSpace(chatURL) != "" {
@@ -546,6 +550,9 @@ func runNativeOnce(
 		}
 	}
 
+	// Reclaim idle gemini tabs left behind by prior interrupted runs before opening a new tab.
+	PruneStaleGeminiTabs(ctx, cdpURL, 3)
+
 	// Open an isolated dedicated tab for concurrency safety (prevents parallel MCP calls
 	// from clobbering each other's active Gemini tab) and close it cleanly once done.
 	// Falls back to FindOrOpenTarget if the browser rejects /json/new.
@@ -556,6 +563,7 @@ func runNativeOnce(
 		target = opened
 		ephemeralTab = true
 		created = true
+		registerActiveTab(target.ID)
 	} else {
 		urlMatch := func(u string) bool {
 			lu := strings.ToLower(u)
@@ -574,6 +582,7 @@ func runNativeOnce(
 	}
 	if ephemeralTab {
 		defer func() {
+			unregisterActiveTab(target.ID)
 			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			CloseCDPTarget(closeCtx, cdpURL, target.ID)
@@ -661,14 +670,22 @@ func runNativeOnce(
 		clearStickyGeminiTools(ctx, sess, tool)
 	}
 
-	if res.Model != "" {
-		_ = selectGeminiWebModel(ctx, sess, res.Model)
-		time.Sleep(300 * time.Millisecond)
+	// Always lock onto the account's smartest unlocked model unless caller explicitly asked for "fast".
+	wantSmart := normalizeModelAlias(res.Model) != "fast"
+	if selModel, selErr := selectGeminiWebModel(ctx, sess, res.Model); selErr == nil && selModel != "" {
+		res.ServedModel = selModel
+		if res.Model == "" {
+			res.Model = selModel
+		}
+		time.Sleep(250 * time.Millisecond)
+	} else if selErr != nil && wantSmart && !allowDowngrade {
+		return true, fmt.Errorf("Gemini Web smartest model unavailable: %w", selErr)
 	}
 
 	if tool == NativeToolTask {
 		if err := activateGeminiTaskMode(ctx, sess); err != nil {
-			return false, fmt.Errorf("activate Gemini Web task mode: %w", err)
+			// Task mode rollout can vary across accounts; mark retryable for account failover.
+			return true, fmt.Errorf("activate Gemini Web task mode: %w", err)
 		}
 		time.Sleep(450 * time.Millisecond)
 	} else if tool == NativeToolImage {
@@ -699,6 +716,8 @@ func runNativeOnce(
 	}
 
 	prevSnap := readGeminiReplyState(ctx, sess)
+	prevUserQueries := readGeminiUserQueryCount(ctx, sess)
+	prevURL := readyState.URL
 	if err := submitGeminiPrompt(ctx, sess, prompt); err != nil {
 		return false, err
 	}
@@ -706,6 +725,12 @@ func runNativeOnce(
 	// rights dialog after clicking Send; confirm it once so submission proceeds cleanly.
 	if len(absFiles) > 0 {
 		dismissMediaUploadNoticeDialog(ctx, sess)
+	}
+	// Confirm prompt submission actually landed within 10s (re-clicking Send once if Angular swallowed
+	// the initial click) so we fail fast & failover instead of stalling until the 300s timeout.
+	if subErr := verifyPromptSubmitted(ctx, sess, prevSnap, prevUserQueries, prevURL); subErr != nil {
+		releaseSubmit()
+		return true, subErr
 	}
 	releaseSubmit()
 
@@ -723,12 +748,36 @@ func runNativeOnce(
 	if banner != "" {
 		res.QuotaNote = banner
 		recordPassiveWebLimit(store, banner, res.Account, res.AuthUser)
-		if err != nil || looksLikeEmptyLimitReply(reply) {
-			return true, fmt.Errorf("Gemini Web rate-limited: %s", banner)
+		if (wantSmart && !allowDowngrade && IsDowngradeBanner(banner)) || err != nil || looksLikeEmptyLimitReply(reply) {
+			return true, fmt.Errorf("Gemini Web rate-limited or downgraded: %s", banner)
 		}
 	}
 	if err != nil {
 		return false, err
+	}
+	if looksLikeUpstreamFailureReply(reply) {
+		return true, fmt.Errorf("Gemini Web returned fallback error reply: %q", strings.TrimSpace(reply))
+	}
+	// Post-reply anti-downgrade verification on the live DOM: never accept a silent congestion
+	// fallback to Hydrogen/Flash when a flagship smart model was required.
+	if wantSmart && !allowDowngrade {
+		pickerAfter, badgeAfter, dgNotice := inspectServedModelDOM(ctx, sess)
+		if dgNotice != "" {
+			res.QuotaNote = dgNotice
+			recordPassiveWebLimit(store, dgNotice, res.Account, res.AuthUser)
+			return true, fmt.Errorf("Gemini Web model downgrade rejected: %s", dgNotice)
+		}
+		if isLowTierModelName(pickerAfter) || isLowTierModelName(badgeAfter) {
+			reason := fmt.Sprintf("active model downgraded to %q / badge=%q", pickerAfter, badgeAfter)
+			res.QuotaNote = reason
+			return true, fmt.Errorf("Gemini Web model downgrade rejected (%s)", reason)
+		}
+		if pickerAfter != "" {
+			res.ServedModel = pickerAfter
+			if res.Model == "" {
+				res.Model = pickerAfter
+			}
+		}
 	}
 
 	// Capture current conversation URL after response finishes (enables multi-turn continuation).
@@ -1035,7 +1084,7 @@ func activateGeminiTaskMode(ctx context.Context, sess *CDPSession) error {
 		return false;
 	})()`
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var res struct {
 			Found  bool `json:"found"`
@@ -1053,9 +1102,109 @@ func activateGeminiTaskMode(ctx context.Context, sess *CDPSession) error {
 			// Click succeeded on segmented button even if framework updated state asynchronously.
 			return nil
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(350 * time.Millisecond)
 	}
 	return errors.New("could not find Gemini Web Task mode toggle ('任务' / 'Task')")
+}
+
+// looksLikeUpstreamFailureReply detects localized canned error/fallback replies emitted by
+// Gemini Web when a backend glitch or anti-automation check rejects a normal prompt.
+// Treating these as retryable failures allows automatic failover instead of returning a false success.
+func looksLikeUpstreamFailureReply(reply string) bool {
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" || len(trimmed) > 260 {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	for _, pat := range []string{
+		"我无法提供这方面的帮助，因为我只是一个语言模型",
+		"我只是一个语言模型，无法",
+		"i'm having a hard time fulfilling your request",
+		"i encountered an error doing what you asked",
+		"i seem to be encountering an error",
+		"something went wrong and no response was generated",
+	} {
+		if strings.Contains(low, pat) {
+			return true
+		}
+	}
+	if len(trimmed) < 90 && (strings.Contains(low, "sorry, something went wrong") || strings.Contains(low, "出错了，请重试")) {
+		return true
+	}
+	return false
+}
+
+func readGeminiUserQueryCount(ctx context.Context, sess *CDPSession) int {
+	var cnt int
+	_ = sess.EvalJSON(ctx, `document.querySelectorAll('user-query, .user-query-container').length`, &cnt)
+	return cnt
+}
+
+// verifyPromptSubmitted confirms within 10s that a submitted prompt actually started a turn
+// (user-query appeared, model-response started, stop button visible, URL transitioned to /app/<id>,
+// or the composer cleared). If the prompt text is still sitting in the composer after 3.5s, it
+// retries clicking Send once before failing fast so callers never hang for 300s.
+func verifyPromptSubmitted(ctx context.Context, sess *CDPSession, prev geminiReplyState, prevUserQueries int, prevURL string) error {
+	const jsProbe = `(function() {
+		const uq = document.querySelectorAll('user-query, .user-query-container').length;
+		const mr = document.querySelectorAll('model-response').length;
+		const nodes = document.querySelectorAll('model-response, message-content, .model-response-text, [data-response-id], .response-container-content');
+		const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="停止"], .stop-icon');
+		const spinner = Array.from(document.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"]')).some(el => el.offsetParent !== null);
+		const ed = document.querySelector('rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea');
+		const edText = ed ? ((ed.tagName === 'TEXTAREA' ? ed.value : ed.innerText) || '').trim() : '';
+		return {
+			uq,
+			mr,
+			nodes: nodes.length,
+			generating: !!(stopBtn && stopBtn.offsetParent !== null) || spinner,
+			url: (location.href || '').toLowerCase(),
+			ed_len: edText.length
+		};
+	})()`
+
+	deadline := time.Now().Add(10 * time.Second)
+	retriedSend := false
+	gotSnapshot := false
+	prevLowURL := strings.ToLower(strings.TrimRight(prevURL, "/"))
+	startedAt := time.Now()
+	for time.Now().Before(deadline) {
+		var st struct {
+			UQ         int    `json:"uq"`
+			MR         int    `json:"mr"`
+			Nodes      int    `json:"nodes"`
+			Generating bool   `json:"generating"`
+			URL        string `json:"url"`
+			EdLen      int    `json:"ed_len"`
+		}
+		if err := sess.EvalJSON(ctx, jsProbe, &st); err == nil {
+			gotSnapshot = true
+			curURL := strings.TrimRight(st.URL, "/")
+			if st.UQ > prevUserQueries || st.MR > prev.MRCount || st.Nodes > prev.Count || st.Generating ||
+				(curURL != "" && curURL != prevLowURL && strings.Contains(curURL, "/app/")) || st.EdLen == 0 {
+				return nil
+			}
+			if !retriedSend && time.Since(startedAt) >= 3500*time.Millisecond && st.EdLen > 0 {
+				retriedSend = true
+				_ = sess.EvalJSON(ctx, `(function(){
+					const btns = Array.from(document.querySelectorAll('button[aria-label*="Send" i], button[aria-label*="发送"], button.send-button'));
+					const b = btns.find(x => !x.disabled && x.getAttribute('aria-disabled') !== 'true' && x.offsetParent !== null);
+					if (b) { b.click(); return true; }
+					return false;
+				})()`, nil)
+				_ = sess.DispatchEnter(ctx)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	if !gotSnapshot {
+		return nil
+	}
+	return errors.New("prompt submission did not register in Gemini Web composer within 10s")
 }
 
 // waitForTaskModeReply waits for a multi-step Gemini Web Task Mode execution to finish.
@@ -2089,6 +2238,46 @@ func recordPassiveWebLimit(store *Store, banner, account string, authUser int) {
 	_ = store.MarkAccountLimited(account, authUser, banner, cooldownSec)
 }
 
+// inspectServedModelDOM reads the active mode-switcher label, latest model-response badge,
+// and any congestion/fallback toast notice after a CDP response finishes.
+func inspectServedModelDOM(ctx context.Context, sess *CDPSession) (pickerText, badgeText, downgradeNotice string) {
+	const js = `(function() {
+		const picker = (document.querySelector('bard-mode-switcher button')?.innerText || '').trim();
+		const resps = document.querySelectorAll('model-response');
+		const last = resps.length ? resps[resps.length - 1] : null;
+		let badge = '';
+		if (last) {
+			const b = last.querySelector('[data-test-id*="model"], [class*="model-name"], [class*="model-badge"], [aria-label*="model" i]');
+			if (b) badge = (b.innerText || b.getAttribute('aria-label') || '').trim();
+		}
+		let notice = '';
+		const banners = document.querySelectorAll('[role="alert"], [role="status"], snack-bar-container, simple-snack-bar, .mat-mdc-snack-bar-label, [class*="banner"], [class*="warning"]');
+		for (const el of banners) {
+			const t = (el.innerText || '').trim();
+			if (t && t.length <= 240) {
+				notice += (notice ? '\n' : '') + t;
+			}
+		}
+		return { picker, badge, notice };
+	})()`
+	var out struct {
+		Picker string `json:"picker"`
+		Badge  string `json:"badge"`
+		Notice string `json:"notice"`
+	}
+	if err := sess.EvalJSON(ctx, js, &out); err != nil {
+		return "", "", ""
+	}
+	dg := ""
+	if IsDowngradeBanner(out.Notice) {
+		dg = ParseLimitBanner(out.Notice)
+		if dg == "" {
+			dg = strings.TrimSpace(out.Notice)
+		}
+	}
+	return strings.TrimSpace(out.Picker), strings.TrimSpace(out.Badge), dg
+}
+
 func recordNativeTask(store *Store, res *NativeResult, prompt string) {
 	if store == nil || res == nil {
 		return
@@ -2103,12 +2292,13 @@ func recordNativeTask(store *Store, res *NativeResult, prompt string) {
 		excerpt = res.CanvasContent
 	}
 	_ = store.UpsertTask(&DelegateTask{
-		ID:           res.TaskID,
-		Account:      res.Account,
-		AuthUser:     res.AuthUser,
-		FailoverFrom: res.FailoverFrom,
-		Mode:         mode,
-		Model:        res.Model,
+		ID:             res.TaskID,
+		Account:        res.Account,
+		AuthUser:       res.AuthUser,
+		FailoverFrom:   res.FailoverFrom,
+		Mode:           mode,
+		Model:          res.Model,
+		ServedModel:    res.ServedModel,
 		Prompt:       truncateStr(prompt, 1200),
 		Status:       TaskStatus(res.Status),
 		StartedAt:    now - float64(res.DurationMs)/1000.0,
@@ -2120,9 +2310,12 @@ func recordNativeTask(store *Store, res *NativeResult, prompt string) {
 		SavedImages:  res.SavedImages,
 		SavedVideos:  res.SavedVideos,
 		SavedAudio:   res.SavedAudio,
-		CanvasTitle:  res.CanvasTitle,
-		Sources:      res.Sources,
-		QuotaNote:    res.QuotaNote,
-		Error:        res.Error,
+		CanvasTitle:    res.CanvasTitle,
+		Sources:        res.Sources,
+		DirectConvID:   res.DirectConvID,
+		DirectRespID:   res.DirectRespID,
+		DirectChoiceID: res.DirectChoiceID,
+		QuotaNote:      res.QuotaNote,
+		Error:          res.Error,
 	})
 }

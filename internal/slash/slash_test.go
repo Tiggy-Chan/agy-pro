@@ -13,6 +13,7 @@ import (
 	"github.com/Tiggy-Chan/agy-pro/internal/router"
 	"github.com/Tiggy-Chan/agy-pro/internal/seamless"
 	"github.com/Tiggy-Chan/agy-pro/internal/vault"
+	"github.com/Tiggy-Chan/agy-pro/internal/webagent"
 )
 
 func fptr(v float64) *float64 { return &v }
@@ -220,5 +221,96 @@ func TestReadLatestContextTokensAndHighContextWarning(t *testing.T) {
 	lowPlain := formatNextPlain(v, lowRes)
 	if strings.Contains(lowPlain, "80k") {
 		t.Fatalf("did not expect warning below 200k, got: %s", lowPlain)
+	}
+}
+
+func TestPreInvocationSmartWebRouter(t *testing.T) {
+	v := seedVaultAccounts(t, "agy@example.com")
+	now := float64(time.Now().Unix())
+	ws := webagent.NewStore(v.StateDir)
+	_ = ws.UpdateState(func(st *webagent.WebState) {
+		st.Policy = webagent.PolicyBalanced
+		st.Accounts = []*webagent.WebQuota{
+			{
+				Account:  "pro@gmail.com",
+				AuthUser: 0,
+				Plan:     "Google AI Pro",
+				H5Rem:    fptr(100),
+				D7Rem:    fptr(90),
+				At:       now,
+			},
+		}
+	})
+
+	run := func(input string, inv int, artDir string) hookResponse {
+		var out bytes.Buffer
+		payload, _ := json.Marshal(map[string]any{
+			"invocationNum":         inv,
+			"lastUserInput":         input,
+			"conversationId":        "conv-test",
+			"artifactDirectoryPath": artDir,
+		})
+		if rc := HandlePreInvocation(v, bytes.NewReader(payload), &out); rc != 0 {
+			t.Fatalf("HandlePreInvocation returned rc=%d", rc)
+		}
+		var resp hookResponse
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid hook JSON %q: %v", out.String(), err)
+		}
+		return resp
+	}
+
+	// 1. Routine local coding prompt -> ZERO noise even with ready web pool.
+	if r := run("fix this compile error in main.go", 0, ""); len(r.InjectSteps) != 0 {
+		t.Fatalf("expected no injection for routine coding, got %+v", r)
+	}
+
+	// 2. P0 Deep Research intent -> injects gemini_web_deep_research hint in balanced mode, non-terminating.
+	rP0 := run("帮我深度调研一下 Go HTTP 客户端选型与竞品对比", 0, "")
+	if rP0.TerminationBehavior != "" || len(rP0.InjectSteps) != 1 || rP0.InjectSteps[0].SystemMessage == nil ||
+		!strings.Contains(rP0.InjectSteps[0].SystemMessage.SystemMessage, "gemini_web_deep_research") {
+		t.Fatalf("expected non-terminating deep_research hint, got %+v", rP0)
+	}
+
+	// 3. Follow-up invocationNum > 0 -> NEVER injects.
+	if r := run("帮我深度调研一下 Go HTTP 客户端选型", 1, ""); len(r.InjectSteps) != 0 {
+		t.Fatalf("expected no injection on invocationNum=1, got %+v", r)
+	}
+
+	// 4. P1 cold review does NOT fire in balanced mode, DOES fire in aggressive mode.
+	if r := run("帮我独立冷审一下这段 diff 看看有没有并发隐患", 0, ""); len(r.InjectSteps) != 0 {
+		t.Fatalf("expected P1 cold review suppressed in balanced mode, got %+v", r)
+	}
+	_, _ = ws.SetPolicy(webagent.PolicyAggressive)
+	rP1 := run("帮我独立冷审一下这段 diff 看看有没有并发隐患", 0, "")
+	if len(rP1.InjectSteps) != 1 || !strings.Contains(rP1.InjectSteps[0].SystemMessage.SystemMessage, "gemini_web_ask") {
+		t.Fatalf("expected P1 cold review hint in aggressive mode, got %+v", rP1)
+	}
+	rSem := run("plus:对候选人命中片段做真实上下文语义甄别", 0, "")
+	if len(rSem.InjectSteps) != 1 || !strings.Contains(rSem.InjectSteps[0].SystemMessage.SystemMessage, "agy-pro web ask --raw") {
+		t.Fatalf("expected semantic triage hint in aggressive mode, got %+v", rSem)
+	}
+
+	// 5. Manual policy -> NEVER injects even for P0.
+	_, _ = ws.SetPolicy(webagent.PolicyManual)
+	if r := run("帮我深度调研一下 Go HTTP 客户端选型", 0, ""); len(r.InjectSteps) != 0 {
+		t.Fatalf("expected manual policy to disable all web hints, got %+v", r)
+	}
+
+	// 6. Quota-guard low AGY 5h (<20%) -> emits debounced quota-pressure hint once per conversation.
+	_, _ = ws.SetPolicy(webagent.PolicyQuotaGuard)
+	_ = v.UpdateState(func(s *vault.State) {
+		s.Active = "agy@example.com"
+		s.Quotas["agy@example.com"] = &vault.Quota{H5Used: fptr(88), H5Rem: fptr(12), D7Used: fptr(20), D7Rem: fptr(80), At: now}
+	})
+	artDir := t.TempDir()
+	rLow1 := run("帮我把这批设计文档整理成完整的模块重构方案", 0, artDir)
+	if len(rLow1.InjectSteps) != 1 || !strings.Contains(rLow1.InjectSteps[0].SystemMessage.SystemMessage, "Local Antigravity 5h quota is low") {
+		t.Fatalf("expected low-quota hint, got %+v", rLow1)
+	}
+	// Second turn in same conversation within 10m -> debounced (no duplicate spam).
+	rLow2 := run("顺便再把接口边界也梳理一下", 0, artDir)
+	if len(rLow2.InjectSteps) != 0 {
+		t.Fatalf("expected debounced quota hint to stay silent, got %+v", rLow2)
 	}
 }

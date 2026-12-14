@@ -535,8 +535,14 @@ func (o *Orchestrator) executeOnce(
 	if task.Mode != "devmode" {
 		clearStickyGeminiTools(ctx, sess, NativeToolNone)
 	}
-	if task.Model != "" {
-		_ = selectGeminiWebModel(ctx, sess, task.Model)
+	if selModel, selErr := selectGeminiWebModel(ctx, sess, task.Model); selErr == nil && selModel != "" {
+		task.ServedModel = selModel
+		if task.Model == "" {
+			task.Model = selModel
+		}
+	} else if selErr != nil && normalizeModelAlias(task.Model) != "fast" {
+		fail(TaskFailed, selErr.Error(), "")
+		return true, false
 	}
 
 	var tk *Toolkit
@@ -962,22 +968,14 @@ func waitForGeminiReady(ctx context.Context, sess *CDPSession, timeout time.Dura
 	}, nil
 }
 
-func selectGeminiWebModel(ctx context.Context, sess *CDPSession, modelAlias string) error {
-	var keywords []string
-	switch normalizeModelAlias(modelAlias) {
-	case "pro":
-		keywords = []string{"carbon", "代码和复杂工作", "pro", "2.5 pro", "3 pro", "advanced"}
-	case "thinking":
-		keywords = []string{"neon", "更深入的分析", "thinking", "deep think", "reasoning", "思考", "深度思考"}
-	case "fast":
-		keywords = []string{"hydrogen", "日常帮助", "fast", "flash", "快速"}
-	default:
-		return nil
-	}
-	kwJSON, _ := json.Marshal(keywords)
-	js := fmt.Sprintf(`(async function() {
-		const kws = %s;
-		// Query bard-mode-switcher strictly first so sidebar chat titles containing "模式" never match.
+// selectGeminiWebModel locks Gemini Web's mode switcher onto the requested tier.
+// Unless modelAlias is explicitly "fast", it NEVER clicks Ultra upsell entries and ALWAYS selects
+// the highest unlocked flagship model on the account (unlocked Carbon/Pro > Neon/Thinking) while
+// preferring High thinking level when exposed in the switcher menu.
+func selectGeminiWebModel(ctx context.Context, sess *CDPSession, modelAlias string) (string, error) {
+	norm := normalizeModelAlias(modelAlias)
+	wantFast := norm == "fast"
+	js := fmt.Sprintf(`(async function(wantFast) {
 		const pickerSelectors = [
 			'bard-mode-switcher button',
 			'button[data-test-id*="model"]',
@@ -990,37 +988,128 @@ func selectGeminiWebModel(ctx context.Context, sess *CDPSession, modelAlias stri
 			const r = el.getBoundingClientRect();
 			return r.width > 0 && r.height > 0;
 		};
+		const isUpsellOrDisabled = (el, txt) => {
+			if (!el) return true;
+			if (el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+			const tid = (el.getAttribute('data-test-id') || '').toLowerCase();
+			if (tid.includes('upsell')) return true;
+			const low = (txt || '').toLowerCase();
+			if (low.includes('upgrade') || low.includes('get ultra') || low.includes('升级') || low.includes('解锁')) return true;
+			return false;
+		};
+		const tierRank = (txt) => {
+			const low = (txt || '').toLowerCase();
+			if (low.includes('carbon') || low.includes('代码和复杂工作') || low.includes('deep think')) return 40;
+			if (low.includes('3 pro') || low.includes('2.5 pro') || /\bpro\b/.test(low) || low.includes('advanced')) return 35;
+			if (low.includes('neon') || low.includes('更深入的分析') || low.includes('thinking') || low.includes('思考')) return 30;
+			if (low.includes('自动') || /\bauto\b/.test(low)) return 10;
+			if (low.includes('hydrogen') || low.includes('flash') || low.includes('fast') || low.includes('日常帮助') || low.includes('快速')) return 5;
+			return 15;
+		};
+
 		let picker = null;
 		for (let attempt = 0; attempt < 10 && !picker; attempt++) {
 			for (const sel of pickerSelectors) {
 				const cand = document.querySelector(sel);
-				if (isVisible(cand)) {
-					picker = cand;
-					break;
-				}
+				if (isVisible(cand)) { picker = cand; break; }
 			}
 			if (!picker) await new Promise(r => setTimeout(r, 350));
 		}
-		if (!picker) return false;
-		const curText = (picker.innerText || picker.getAttribute("aria-label") || "").toLowerCase();
-		if (kws.some(k => curText.includes(k))) return true;
+		if (!picker) return { ok: false, selected: '', reason: 'mode picker not found' };
+
 		picker.click();
-		await new Promise(r => setTimeout(r, 500));
-		const items = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"], button.mat-mdc-menu-item'));
-		for (const item of items) {
-			if (!isVisible(item)) continue;
-			const txt = (item.innerText || "").toLowerCase();
-			if (kws.some(k => txt.includes(k))) {
-				item.click();
-				await new Promise(r => setTimeout(r, 400));
-				return true;
+		await new Promise(r => setTimeout(r, 550));
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"], button.mat-mdc-menu-item')).filter(isVisible);
+
+		let bestEl = null;
+		let bestRank = -1;
+		let bestText = '';
+		for (const item of menuItems) {
+			const txt = (item.innerText || '').trim();
+			if (!txt || /思考等级|thinking level/i.test(txt)) continue;
+			if (isUpsellOrDisabled(item, txt)) continue;
+			const r = tierRank(txt);
+			if (wantFast) {
+				if (r <= 5 && bestEl === null) { bestEl = item; bestRank = r; bestText = txt; }
+			} else {
+				if (r >= 30 && r > bestRank) { bestEl = item; bestRank = r; bestText = txt; }
 			}
 		}
-		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-		return false;
-	})()`, string(kwJSON))
-	var ok bool
-	return sess.EvalJSON(ctx, js, &ok)
+
+		if (bestEl) {
+			const alreadyChecked = bestEl.getAttribute('aria-checked') === 'true';
+			if (!alreadyChecked) {
+				bestEl.click();
+				await new Promise(r => setTimeout(r, 450));
+			}
+		} else {
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+			const cur = (picker.innerText || '').trim();
+			if (!wantFast && tierRank(cur) < 30) {
+				return { ok: false, selected: cur, reason: 'no unlocked high-tier model available (picker=' + cur + ')' };
+			}
+			return { ok: true, selected: cur, reason: '' };
+		}
+
+		// When aiming for smartest model, ensure thinking level is at least Medium/High if exposed.
+		if (!wantFast) {
+			try {
+				let thinkTrigger = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], button.mat-mdc-menu-item')).find(el => isVisible(el) && /思考等级|thinking level/i.test(el.innerText || ''));
+				if (!thinkTrigger) {
+					picker.click();
+					await new Promise(r => setTimeout(r, 450));
+					thinkTrigger = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], button.mat-mdc-menu-item')).find(el => isVisible(el) && /思考等级|thinking level/i.test(el.innerText || ''));
+				}
+				if (thinkTrigger) {
+					thinkTrigger.click();
+					await new Promise(r => setTimeout(r, 400));
+					const opts = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"], button.mat-mdc-menu-item')).filter(isVisible);
+					const hi = opts.find(el => /^(高\b|high\b|高\n)/i.test((el.innerText || '').trim()) && !isUpsellOrDisabled(el, el.innerText));
+					if (hi && hi.getAttribute('aria-checked') !== 'true') {
+						hi.click();
+						await new Promise(r => setTimeout(r, 300));
+					}
+				}
+			} catch (_) {}
+		}
+
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await new Promise(r => setTimeout(r, 150));
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+		const afterText = (document.querySelector('bard-mode-switcher button')?.innerText || bestText || '').trim();
+		if (!wantFast && tierRank(afterText) < 30) {
+			return { ok: false, selected: afterText, reason: 'picker remained on low-tier model: ' + afterText };
+		}
+		return { ok: true, selected: afterText, reason: '' };
+	})(%v)`, wantFast)
+
+	var raw json.RawMessage
+	if err := sess.EvalJSON(ctx, js, &raw); err != nil {
+		return "", err
+	}
+	var legacyBool bool
+	if json.Unmarshal(raw, &legacyBool) == nil {
+		if legacyBool {
+			return "", nil
+		}
+		return "", errors.New("failed to lock Gemini Web flagship model")
+	}
+	var out struct {
+		OK       bool   `json:"ok"`
+		Selected string `json:"selected"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", err
+	}
+	if !out.OK {
+		if out.Reason == "" {
+			out.Reason = "failed to lock Gemini Web flagship model"
+		}
+		return out.Selected, errors.New(out.Reason)
+	}
+	return out.Selected, nil
 }
 
 func submitGeminiPrompt(ctx context.Context, sess *CDPSession, prompt string) error {

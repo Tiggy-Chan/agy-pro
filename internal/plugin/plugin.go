@@ -141,6 +141,15 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 			"core": map[string]any{
 				"command": binPath,
 				"args":    []string{"mcp"},
+				"tools": map[string]any{
+					"gemini_web_ask":           map[string]any{"eager": true},
+					"gemini_web_analyze_media": map[string]any{"eager": true},
+					"gemini_web_deep_research": map[string]any{"eager": true},
+					"gemini_web_task":          map[string]any{"eager": true},
+					"gemini_web_canvas":        map[string]any{"eager": true},
+					"gemini_web_workspace":     map[string]any{"eager": true},
+					"gemini_web_video":         map[string]any{"eager": true},
+				},
 			},
 		},
 	}
@@ -164,14 +173,16 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	}
 
 	files := map[string][]byte{
-		"plugin.json":                       append(manifestBytes, '\n'),
-		"mcp_config.json":                   append(mcpBytes, '\n'),
-		"hooks.json":                        hooksBytes,
-		"assets/logo.svg":                   logoSVG,
-		"README.md":                         []byte(pluginReadmeMD),
-		"rules/AGENTS.md":                   []byte(renderPluginRuleMD(webPolicy)),
-		"skills/agy-pro-colab/SKILL.md":     []byte(pluginSkillMD),
-		"skills/agy-pro-web-agent/SKILL.md": []byte(pluginWebAgentSkillMD),
+		"plugin.json":                   append(manifestBytes, '\n'),
+		"mcp_config.json":               append(mcpBytes, '\n'),
+		"hooks.json":                    hooksBytes,
+		"assets/logo.svg":               logoSVG,
+		"README.md":                     []byte(pluginReadmeMD),
+		"rules/AGENTS.md":               []byte(renderPluginRuleMD(webPolicy)),
+		"skills/agy-pro-colab/SKILL.md": []byte(pluginSkillMD),
+		"skills/web-research/SKILL.md":  []byte(pluginWebResearchSkillMD),
+		"skills/web-offload/SKILL.md":   []byte(pluginWebOffloadSkillMD),
+		"skills/web-media/SKILL.md":     []byte(pluginWebMediaSkillMD),
 	}
 
 	if opts.WithSidecar {
@@ -198,7 +209,9 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		"README.md",
 		"rules/AGENTS.md",
 		"skills/agy-pro-colab/SKILL.md",
-		"skills/agy-pro-web-agent/SKILL.md",
+		"skills/web-research/SKILL.md",
+		"skills/web-offload/SKILL.md",
+		"skills/web-media/SKILL.md",
 	}
 	if opts.WithSidecar {
 		orderedPaths = append(orderedPaths, "sidecars/colab-guard/sidecar.json")
@@ -220,6 +233,8 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	if !opts.WithSidecar {
 		_ = os.RemoveAll(filepath.Join(dir, "sidecars", "colab-guard"))
 	}
+	// Remove superseded umbrella skill directory so the 3 focused intent skills trigger cleanly.
+	_ = os.RemoveAll(filepath.Join(dir, "skills", "agy-pro-web-agent"))
 
 	skillsDir := strings.TrimSpace(opts.SkillsDir)
 	if skillsDir == "" && filepath.Clean(dir) == filepath.Clean(DefaultPluginDir()) {
@@ -466,13 +481,13 @@ func renderPluginRuleMD(policy string) string {
 	var triggerLine string
 	switch norm {
 	case webagent.PolicyAggressive:
-		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Maximize Gemini Web Pro/Ultra subscription usage. Route Web-exclusive P0 capabilities (`gemini_web_task`, `gemini_web_deep_research`, `gemini_web_video`, `gemini_web_music`, `gemini_web_canvas`, `gemini_web_analyze_media`, `gemini_web_workspace`) plus P1 cold reviews/2K Imagen (`gemini_web_ask`, `gemini_web_image`) to Gemini Web; use `wait: false` for long Task/Deep Research/Veo runs and `continue_task` for multi-turn follow-ups. Use `web_agent_run` only when multi-step workspace edits are explicitly desired."
+		triggerLine = "**Active Web Delegation Policy: `aggressive`** — Actively maximize Gemini Web Pro/Ultra usage (0 Antigravity quota, smartest unlocked model locked with strict anti-downgrade protection, 2–8s pure-Go Direct HTTP fast path). Proactively use the bundled `web-research`, `web-offload`, and `web-media` skills: route Deep Research / Task Mode (`gemini_web_deep_research`, `gemini_web_task`), cold code/diff reviews & large log/bulk semantic analysis (`gemini_web_ask` or parallel `agy-pro web ask --raw --stdin`), Canvas prototypes (`gemini_web_canvas`), media/PDF/multi-screenshot QA (`gemini_web_analyze_media`), Veo/Lyria (`gemini_web_video`, `gemini_web_music`), and `@YouTube`/`@Drive`/`@Gmail` (`gemini_web_workspace`) to Gemini Web. Use `wait: false` for long runs and `continue_task` for multi-turn iteration."
 	case webagent.PolicyQuotaGuard:
-		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for coding and routine 1K `generate_image`. Use Gemini Web tools (`gemini_web_deep_research`, `gemini_web_video`, `gemini_web_music`, `gemini_web_canvas`, `gemini_web_analyze_media`, `gemini_web_workspace`, `gemini_web_ask`) for Web-exclusive capabilities or when native Antigravity pool quota is low (<20% remaining / cooling)."
+		triggerLine = "**Active Web Delegation Policy: `quota-guard`** — Default to native Antigravity for routine local coding. Route Web-exclusive P0 capabilities (`web-research`, `web-media`) to Gemini Web, and offload heavy analysis/reviews (`web-offload` → `gemini_web_ask`) whenever local Antigravity pool quota is low (<20% remaining / cooling)."
 	case webagent.PolicyManual:
 		triggerLine = "**Active Web Delegation Policy: `manual`** — Never auto-delegate to Gemini Web. Only invoke `gemini_web_*` / `web_agent_run` when the user explicitly asks to use Gemini Web or its exclusive tools (Deep Research, Veo video, Lyria music, Canvas, large media analysis, @YouTube/@Drive/@Gmail)."
 	default:
-		triggerLine = "**Active Web Delegation Policy: `balanced`** — Keep interactive coding, git/build/SSH loops, quick search, and routine 1K mockups (`generate_image`) on native Antigravity. Route **Web-exclusive P0 capabilities** (zero Antigravity quota cost) to Gemini Web when ready: (a) multi-source Deep Research → `gemini_web_deep_research` (use `wait: false` if long); (b) Veo video → `gemini_web_video`; (c) Lyria music → `gemini_web_music`; (d) Canvas artifacts → `gemini_web_canvas`; (e) local video/audio/large PDF analysis → `gemini_web_analyze_media`; (f) `@YouTube`/`@Google Drive`/`@Gmail`/`@Google Docs` → `gemini_web_workspace`. Use `continue_task` for multi-turn follow-ups and reserve `gemini_web_image` for 2K Web Imagen or zero-AGY-quota needs."
+		triggerLine = "**Active Web Delegation Policy: `balanced`** — Keep interactive coding, git/build/SSH loops, quick search, and routine 1K mockups on native Antigravity. Route **Web-exclusive P0 capabilities** (0 Antigravity quota, smartest model locked) via `web-research` and `web-media`: (a) multi-source Deep Research → `gemini_web_deep_research`; (b) Task Mode → `gemini_web_task`; (c) Veo video → `gemini_web_video`; (d) Lyria music → `gemini_web_music`; (e) Canvas artifacts → `gemini_web_canvas`; (f) local video/audio/large PDF/multi-screenshot analysis → `gemini_web_analyze_media`; (g) `@YouTube`/`@Google Drive`/`@Gmail`/`@Google Docs` → `gemini_web_workspace`. Use `continue_task` for multi-turn follow-ups."
 	}
 
 	return `# agy-pro Colab Cost & Gemini Web Routing Guard
@@ -481,7 +496,7 @@ func renderPluginRuleMD(policy string) string {
 2. **Download artifacts before stopping**: Stopping a Colab runtime destroys its ephemeral ` + "`/content`" + ` disk. Retrieve plots, checkpoints, or generated images via ` + "`colab_download_file`" + ` before calling ` + "`stop_colab_runtime`" + `.
 3. **Prefer right-sized GPUs with fallback**: Default to ` + "`L4`" + ` for standard inference/testing, or pass comma-separated fallback chains such as ` + "`G4,A100,L4`" + ` when requesting high-VRAM GPUs during peak hours.
 4. **Gemini Web Pro Auto-Delegation Boundary**: ` + triggerLine + `
-5. **Gemini Web Safety & Silent Fallback**: Before auto-delegating, verify web pool readiness via ` + "`get_web_status`" + ` (if not signed in or all web accounts are exhausted, fall back silently to native Antigravity without blocking the user). Never send ` + "`.env`" + ` files, credentials, or secrets to Gemini Web; never attempt to bypass Google login/CAPTCHA gates (surface ` + "`needs_human`" + ` immediately); always verify edits locally (diff/tests) and remember ` + "`web_agent_rollback`" + ` atomically undoes the last patch.
+5. **Direct Invocation, Strict Flagship Quality & Silent Fallback**: Call ` + "`gemini_web_*`" + ` tools directly without extra pre-flight ` + "`get_web_status`" + ` round-trips. By default ` + "`agy-pro`" + ` locks onto each account's smartest unlocked model (e.g. ` + "`4 Neon`" + ` / ` + "`4 Carbon`" + `) and refuses silent congestion downgrades to low-tier models. If a web tool returns an error or ` + "`needs_human`" + `, fall back silently to native Antigravity (or surface ` + "`agy-pro web login`" + ` only when the user explicitly requested Gemini Web). Always verify workspace edits locally (diff/tests); ` + "`web_agent_rollback`" + ` atomically undoes the last patch.
 `
 }
 
@@ -535,41 +550,82 @@ Use the bundled ` + "`agy-pro`" + ` MCP tools directly — no Python or separate
   3. For multi-step workflows, call ` + "`create_colab_runtime`" + `, upload/run/download via ` + "`colab_upload_file`" + ` / ` + "`run_colab_code`" + ` / ` + "`colab_download_file`" + `, then always finish with ` + "`stop_colab_runtime`" + ` and confirm ` + "`0.00 CU/h`" + `.
 `
 
-const pluginWebAgentSkillMD = `---
-name: agy-pro-web-agent
+const pluginWebResearchSkillMD = `---
+name: web-research
 description: >-
-  Invoke Gemini Web Pro/Ultra exclusive capabilities not built into Antigravity CLI
-  (Deep Research with citations, Veo video generation, Lyria music generation,
-  Canvas artifact extraction, large local video/audio/PDF multimodal analysis,
-  @YouTube/@Google Drive/@Gmail extensions, custom Gems, and multi-turn session
-  continuation) using your separate Google AI web quota pool with zero Antigravity
-  quota cost.
+  优先使用 Gemini Web Pro/Ultra 独立网页额度（0 Antigravity 额度、锁定最高智商旗舰模型绝不降级）完成深度调研、多源事实核查、技术选型、竞品对比、学术文献综述与跨网站多步研究任务。触发词：「深度调研」「调研一下」「技术选型」「竞品对比」「方案对比」「调研报告」「查最新资料」「文献综述」「deep research」「compare options」「architecture comparison」「market research」；凡需多源综合调研而非单次查词时，必须优先使用本 skill。
 ---
 
-# agy-pro Gemini Web Exclusive Capability Bridge
+# Web Deep Research & Autonomous Web Tasks (Zero AGY Quota)
 
-Combine **native Antigravity** (fast local edits, git/build/SSH loops, routine 1K ` + "`generate_image`" + `, 95% prompt cache) with **Gemini Web exclusive capabilities** (separate Google AI Pro/Ultra 5h + weekly quota, zero Antigravity token drain).
+Use Gemini Web's separate Pro/Ultra quota pool for multi-source external research instead of burning Antigravity tokens on dozens of shallow web searches.
 
-## 1. Decision Matrix — P0 Web-Exclusive vs P1 Situational vs Native Antigravity
+## 1. Tool Selection
 
-| Priority | Need | Preferred MCP Tool | Why |
-| :--- | :--- | :--- | :--- |
-| **P0** | Autonomous multi-step web/deliverable tasks | ` + "`gemini_web_task`" + ` | Switches Gemini Web to native Task Mode ('任务'/'Task' toggle), extracts reports/Canvas/sources (` + "`wait: false`" + ` supported) |
-| **P0** | Multi-source external / academic / tech research | ` + "`gemini_web_deep_research`" + ` | Native Deep Research, auto-confirms plan, extracts immersive report & source URLs (` + "`wait: false`" + ` supported) |
-| **P0** | Video generation (text-to-video / image-to-video) | ` + "`gemini_web_video`" + ` | Native Veo rendering + local ` + "`.mp4`" + ` download (not available in native ` + "`agy`" + `) |
-| **P0** | Music / audio track generation | ` + "`gemini_web_music`" + ` | Native Lyria audio generation + local download (not available in native ` + "`agy`" + `) |
-| **P0** | Long-form interactive Canvas docs / HTML prototypes | ` + "`gemini_web_canvas`" + ` | Extracts actual Canvas side-panel artifact (not just chat text) + ` + "`save_to`" + ` & multi-turn ` + "`continue_task`" + ` |
-| **P0** | Analyze local MP4/MOV video, WAV/MP3 audio, large PDFs | ` + "`gemini_web_analyze_media`" + ` | Native CDP upload without bloating Antigravity context; follow up via ` + "`continue_task`" + ` without re-uploading |
-| **P0** | Summarize YouTube videos or query Drive / Gmail / Docs | ` + "`gemini_web_workspace`" + ` | Uses Gemini Web's built-in ` + "`@YouTube`" + `, ` + "`@Google Drive`" + `, ` + "`@Gmail`" + `, ` + "`@Google Docs`" + ` extensions |
-| **P1** | Custom Gems (e.g. Storybook or user-defined Gem) | ` + "`gemini_web_ask`" + ` (` + "`gem`" + `) | Opens ` + "`gemini.google.com/gem/<id>`" + ` directly with native uploads & multi-turn ` + "`continue_task`" + ` |
-| **P1** | 2K high-res Imagen or zero-AGY-quota image gen/edit | ` + "`gemini_web_image`" + ` | Upgrades to full-res ` + "`=s0`" + `; for routine 1K UI mockups prefer native ` + "`agy`" + ` ` + "`generate_image`" + ` |
-| **Native** | Interactive code edits, SSH, quick search, 1K mockups, secrets | **Stay Native Antigravity** | Never send secrets/credentials (.env, keys) to browser sessions; keep tight edit-build-test loops local |
+| Need | MCP Tool | Key Flags |
+| :--- | :--- | :--- |
+| Multi-source tech/academic/competitor research report with citations | ` + "`gemini_web_deep_research`" + ` | ` + "`wait: false`" + ` (non-blocking), ` + "`save_to`" + `, ` + "`files`" + ` |
+| Autonomous multi-step web lookup & deliverable synthesis (Task Mode) | ` + "`gemini_web_task`" + ` | ` + "`wait: false`" + `, ` + "`save_to`" + `, ` + "`extensions`" + ` |
+| Fast web-grounded technical Q&A or doc comparison (2–8s Direct HTTP) | ` + "`gemini_web_ask`" + ` | ` + "`files`" + `, ` + "`continue_task`" + ` |
 
-## 2. Long-Running Tasks, Multi-Turn Continuation & Safety
+## 2. Execution Playbook
 
-1. **Pre-flight**: Call ` + "`get_web_status`" + ` (` + "`auto_refresh: true`" + `) to confirm ` + "`cdp.has_profile`" + ` and ` + "`pool_summary.ready_accounts > 0`" + `. If not ready and the user didn't explicitly require Gemini Web, fall back silently to native Antigravity.
-2. **Avoid MCP timeouts on long jobs**: For Deep Research or Veo video, pass ` + "`wait: false`" + ` to launch asynchronously, then poll ` + "`web_agent_status(task_id)`" + ` (or cancel via ` + "`web_agent_cancel(task_id)`" + `).
-3. **Multi-turn continuation**: Every native call returns ` + "`task_id`" + ` and ` + "`page_url`" + `. Pass ` + "`continue_task: 'webn-...'`" + ` on follow-up calls to keep iterating on the same uploaded video/PDF, Deep Research report, or Canvas artifact on the exact same account.
-4. **Secret guard & human-in-the-loop**: Sensitive files (.env, .pem, .key, credentials.json) are blocked programmatically before upload. If a call returns ` + "`needs_human`" + `, ask the user to sign in via ` + "`agy-pro web login`" + ` and never bypass verification gates.
-5. **Idle RAM savings**: Headless Chrome auto-sleeps after 15 minutes of inactivity (` + "`AGY_PRO_WEB_IDLE_MIN`" + `) and wakes automatically on the next web tool call.
+1. **Invoke directly (no pre-flight status check)**: Call ` + "`gemini_web_deep_research`" + ` or ` + "`gemini_web_task`" + ` immediately. For jobs expected to take >60s, pass ` + "`wait: false`" + ` so you can continue local work in parallel, then fetch results via ` + "`web_agent_status(task_id)`" + `.
+2. **Multi-turn refinement**: Reuse the returned ` + "`task_id`" + ` via ` + "`continue_task: 'webn-...'`" + ` to ask follow-up questions on the exact same report and account.
+3. **Flagship quality guaranteed**: ` + "`agy-pro`" + ` enforces each account's smartest unlocked model (e.g. ` + "`4 Neon`" + ` / ` + "`4 Carbon`" + `) and automatically fails over or returns an error rather than accepting a downgraded fast model.
+4. **Silent fallback**: If the web tool fails (e.g. not signed in or all accounts congested), fall back seamlessly to native ` + "`search_web`" + ` without blocking the user.
+`
+
+const pluginWebOffloadSkillMD = `---
+name: web-offload
+description: >-
+  优先使用 Gemini Web 2~8s 纯 Go HTTP 直连快车道（0 Antigravity 额度、锁定最高智商模型不降级）卸载高频重分析与长文草稿任务：独立第二视角冷 Code Review / Diff 审计 / 架构二审、>200 行大日志与崩溃堆栈/压测报告根因分析、大批量文本/聊天记录/工单的脚本级并发语义分类与归因，以及长文方案与交互式 HTML Canvas 原型草稿。触发词：「冷审」「二审」「换个视角」「独立 review」「审一下 diff」「大日志」「压测分析」「批量分析」「全量统计」「语义分类」「交互式 HTML 原型」「second opinion」「cold review」「canvas prototype」。
+---
+
+# Web Fast-Path Offload & Parallel Second Brain (Zero AGY Quota)
+
+` + "`agy-pro`" + ` routes standard prompts and file uploads over a **2–8s pure-Go Direct HTTP engine** (zero browser popup, smartest Pro/Ultra model locked, zero Antigravity token drain). Use it as a fast parallel second brain instead of burning Antigravity quota on subagents or writing crude keyword regexes.
+
+## 1. High-Leverage Offload Patterns
+
+| Task | Preferred Invocation | Why |
+| :--- | :--- | :--- |
+| Cold Code Review / MR diff second-opinion / pre-refactor audit | ` + "`gemini_web_ask(files=[...], prompt=...)`" + ` | Independent flagship-model perspective; upload diff or source files directly with 0 AGY token cost |
+| Large logs, stack traces, benchmark/stress dumps (>200 lines) | ` + "`gemini_web_ask(files=[...], prompt=...)`" + ` | Keep raw noisy logs out of main Antigravity context; return concise root causes only |
+| Bulk semantic classification / attribution over hundreds or thousands of chats/logs/tickets in scripts | Parallel CLI: ` + "`agy-pro web ask --raw --stdin \"<prompt>\"`" + ` (or ` + "`-f <chunk>`" + `) | Drains multi-account Pro/Ultra web pool concurrently from Python/Shell scripts instead of crude regexes or burning AGY tokens |
+| Long-form design docs, specs, interactive HTML/React prototypes | ` + "`gemini_web_canvas(prompt=..., save_to=...)`" + ` | Extracts the full Canvas side-panel artifact straight to local disk; refine with ` + "`continue_task`" + ` |
+| Tight interactive edit-build-test loops, git/SSH/device commands | **Stay Native Antigravity** | Lowest latency for local commands and incremental patches |
+
+## 2. Operating Rules
+
+1. **Call directly & keep iterating**: No pre-flight ` + "`get_web_status`" + ` needed. Use ` + "`continue_task: 'webn-...'`" + ` for follow-ups on the same uploaded files or Canvas artifact.
+2. **No silent downgrade**: Omit ` + "`model`" + ` (or use ` + "`pro`" + `/` + "`thinking`" + `) — ` + "`agy-pro`" + ` enforces the smartest unlocked model and fails over across accounts if congested. Only pass ` + "`model: \"fast\"`" + ` if the user explicitly asks for fast/low-tier output.
+3. **Silent fallback**: On any web error, fall back cleanly to native Antigravity without interrupting the user.
+`
+
+const pluginWebMediaSkillMD = `---
+name: web-media
+description: >-
+  强制优先使用 Gemini Web 原生多模态与 Google 生态能力（0 Antigravity 额度、规避原生多图缓存断崖、锁定旗舰模型）：本地视频/音频/大 PDF/≥3 张截图与模拟器 UI 质检分析、Veo 视频生成、Lyria 音乐配乐生成、2K 高清 Imagen 生图/改图，以及 @YouTube 视频总结、@Google Drive / @Gmail / @Google Docs 检索。触发词：「分析视频」「分析音频」「看这个 PDF」「多张截图」「UI 质检」「模拟器截图」「生成视频」「Veo」「生成音乐」「配乐」「Lyria」「2K 生图」「YouTube 视频」「总结视频」「查 Google Drive」「查 Gmail」「analyze video」「analyze audio」「youtube summary」。
+---
+
+# Web Multimodal Studio & Google Workspace Extensions (Zero AGY Quota)
+
+Use Gemini Web's native multimodal upload, media generators, and signed-in Google extensions directly from Antigravity.
+
+## 1. Tool Matrix
+
+| Need | MCP Tool | Notes |
+| :--- | :--- | :--- |
+| Local video (MP4/MOV/WebM), audio (WAV/MP3), large PDFs, or ≥3 screenshots / UI QA | ` + "`gemini_web_analyze_media`" + ` | Avoids Antigravity's multimodal KV-cache cliff; follow up with ` + "`continue_task`" + ` without re-uploading |
+| Video generation (text-to-video or image-to-video via Veo) | ` + "`gemini_web_video`" + ` | Pass ` + "`output_path`" + ` + ` + "`wait: false`" + ` for non-blocking render; auto-downloads MP4 |
+| Music / BGM / audio generation (Lyria) | ` + "`gemini_web_music`" + ` | Pass ` + "`output_path`" + `; auto-downloads MP3/WAV |
+| @YouTube video summaries, @Google Drive, @Gmail, @Google Docs, @Google Maps | ` + "`gemini_web_workspace`" + ` | Pass ` + "`extensions: ['youtube']`" + ` / ` + "`['drive','docs']`" + ` / ` + "`['gmail']`" + ` |
+| 2K Web Imagen generation or reference-image editing | ` + "`gemini_web_image`" + ` | Downloads full-res ` + "`=s0`" + ` output; reserve native ` + "`generate_image`" + ` for quick 1K mockups |
+
+## 2. Operating Rules
+
+1. **Direct invocation**: Call the matching ` + "`gemini_web_*`" + ` tool directly without pre-flight status checks.
+2. **Async long renders**: For Veo video or Lyria music, prefer ` + "`wait: false`" + ` and check ` + "`web_agent_status(task_id)`" + ` so local work continues unblocked.
+3. **Silent fallback**: If Gemini Web returns an error or ` + "`needs_human`" + `, fall back silently to native tools (or ` + "`research`" + ` ` + "`flash`" + ` subagent for bulk images) unless the user explicitly requested a Web-exclusive generator like Veo/Lyria.
 `

@@ -184,3 +184,93 @@ func TestMCPLiveDesktopLockAndUnpin(t *testing.T) {
 		t.Fatalf("expected unlocked after unpin, got locked=%v pinned=%v", snap2["locked"], snap2["pinned_email"])
 	}
 }
+
+// TestMCPToolSchemasValidForGemini guards against Gemini FunctionDeclaration 400 INVALID_ARGUMENT
+// regressions (such as empty strings inside enum arrays or required fields missing from properties).
+func TestMCPToolSchemasValidForGemini(t *testing.T) {
+	defs := toolDefinitions()
+	if len(defs) == 0 {
+		t.Fatal("toolDefinitions returned empty slice")
+	}
+	var walkSchema func(toolName, path string, node map[string]any)
+	walkSchema = func(toolName, path string, node map[string]any) {
+		if rawEnum, hasEnum := node["enum"]; hasEnum {
+			var items []string
+			switch ev := rawEnum.(type) {
+			case []string:
+				items = ev
+			case []any:
+				for _, x := range ev {
+					s, ok := x.(string)
+					if !ok {
+						t.Errorf("tool %s (%s): non-string enum entry %T", toolName, path, x)
+						continue
+					}
+					items = append(items, s)
+				}
+			default:
+				t.Errorf("tool %s (%s): unexpected enum type %T", toolName, path, rawEnum)
+			}
+			if len(items) == 0 {
+				t.Errorf("tool %s (%s): enum must not be empty", toolName, path)
+			}
+			seen := map[string]bool{}
+			for i, val := range items {
+				if strings.TrimSpace(val) == "" {
+					t.Errorf("tool %s (%s): enum[%d] cannot be empty string", toolName, path, i)
+				}
+				if seen[val] {
+					t.Errorf("tool %s (%s): duplicate enum value %q", toolName, path, val)
+				}
+				seen[val] = true
+			}
+		}
+
+		props, _ := node["properties"].(map[string]any)
+		if rawReq, hasReq := node["required"]; hasReq {
+			var reqs []string
+			switch rv := rawReq.(type) {
+			case []string:
+				reqs = rv
+			case []any:
+				for _, x := range rv {
+					if s, ok := x.(string); ok {
+						reqs = append(reqs, s)
+					}
+				}
+			}
+			for _, field := range reqs {
+				if _, ok := props[field]; !ok {
+					t.Errorf("tool %s (%s): required field %q missing from properties", toolName, path, field)
+				}
+			}
+		}
+		for k, v := range props {
+			if child, ok := v.(map[string]any); ok {
+				walkSchema(toolName, path+"."+k, child)
+			}
+		}
+		if itemsNode, ok := node["items"].(map[string]any); ok {
+			walkSchema(toolName, path+"[]", itemsNode)
+		}
+	}
+
+	seenTools := map[string]bool{}
+	for _, td := range defs {
+		name, _ := td["name"].(string)
+		if name == "" {
+			t.Errorf("tool definition missing name: %+v", td)
+			continue
+		}
+		if seenTools[name] {
+			t.Errorf("duplicate tool name %q", name)
+		}
+		seenTools[name] = true
+		schema, ok := td["inputSchema"].(map[string]any)
+		if !ok {
+			t.Errorf("tool %s missing inputSchema object", name)
+			continue
+		}
+		walkSchema(name, "inputSchema", schema)
+	}
+}

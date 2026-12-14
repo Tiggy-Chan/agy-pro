@@ -53,7 +53,7 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 					"workspace":         map[string]any{"type": "string", "description": "Target local workspace directory path (defaults to current working directory)."},
 					"account":           map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N' slot (default auto-picks best available Pro account)."},
 					"mode":              map[string]any{"type": "string", "enum": []string{"auto", "bridge", "devmode", "chat"}, "description": "Execution mode: 'auto' (devmode if live tunnel exists, else zero-dep bridge), 'bridge', 'devmode', or single-turn 'chat'."},
-					"model":             map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web chat mode override (default '' keeps your browser's current model; independent of Pro/Ultra 5x/Ultra 20x subscription tier)."},
+					"model":             map[string]any{"type": "string", "enum": []string{"pro", "thinking", "fast"}, "description": "Optional Gemini Web chat mode override (omit to keep your browser's current model; independent of Pro/Ultra 5x/Ultra 20x subscription tier)."},
 					"read_only":         map[string]any{"type": "boolean", "description": "Restrict Gemini Web to read-only inspection (no file writes or exec)."},
 					"attach_files":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional workspace-relative files to inline into the initial brief."},
 					"wait":              map[string]any{"type": "boolean", "description": "Wait synchronously for completion (default true). Set false for zero-token-wait background execution."},
@@ -159,17 +159,17 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 		},
 		{
 			"name":        "gemini_web_ask",
-			"title":       "Ask Gemini Web Native (Files, Extensions, Gems & Multi-Turn)",
-			"description": "Invoke Gemini Web natively (zero Tool-Bridge overhead) using your Google AI Pro/Ultra multi-account web pool. Supports native file uploads (PDF, code, diffs, logs, ZIP, video, audio, images), native tools (deep_research, video, music, canvas, image), Google extensions (@YouTube, @Google Drive, @Gmail, @Google Docs, @Google Maps), custom Gems, multi-turn continuation (continue_task/chat_url), and optional async background execution (wait=false). Consumes zero Antigravity quota.",
+			"title":       "Ask Gemini Web Fast Direct HTTP (Smartest Model Locked, Zero AGY Quota)",
+			"description": "Fast 2-8s pure-Go Direct HTTP call to Gemini Web (zero browser startup overhead, zero Antigravity quota). Always locks onto each account's smartest unlocked model (e.g. 4 Neon / 4 Carbon) with strict anti-downgrade protection and automatic multi-account failover. Ideal for independent cold code/diff reviews, >200-line log & benchmark root-cause analysis, bulk semantic classification, native file uploads (PDF, code, diffs, logs, ZIP, video, audio, images), custom Gems, multi-turn continuation (continue_task), and async parallel offload (wait=false).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"prompt":        map[string]any{"type": "string", "description": "Prompt for Gemini Web."},
-					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local file paths (PDF, MP4, WAV, PNG/JPG, code, diff, ZIP) to upload natively to Gemini Web (secret/credential files are blocked automatically)."},
-					"tool":          map[string]any{"type": "string", "enum": []string{"", "task", "deep_research", "video", "music", "canvas", "image", "search"}, "description": "Optional native Gemini Web mode/tool to activate ('task' switches to Gemini Web Task mode)."},
+					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local file paths (PDF, MP4, WAV, PNG/JPG, code, diff, logs, config, ZIP) to upload natively to Gemini Web."},
+					"tool":          map[string]any{"type": "string", "enum": []string{"task", "deep_research", "video", "music", "canvas", "image", "search"}, "description": "Optional native Gemini Web mode/tool to activate ('task' switches to Gemini Web Task mode). Omit for fast Direct HTTP chat/file analysis."},
 					"extensions":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional Gemini Web Google extensions to invoke via @-mention (e.g. youtube, drive, gmail, docs, maps, flights)."},
 					"gem":           map[string]any{"type": "string", "description": "Optional custom Gem URL (https://gemini.google.com/gem/<id>) or Gem ID."},
-					"model":         map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web model override (empty keeps browser default)."},
+					"model":         map[string]any{"type": "string", "enum": []string{"pro", "thinking", "fast"}, "description": "Model tier (omit for smartest unlocked flagship model such as 4 Neon / 4 Carbon with anti-downgrade guard; pass 'fast' only when explicitly wanting low-tier fast output)."},
 					"account":       map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N' (default auto-picks highest-quota paid account)."},
 					"continue_task": map[string]any{"type": "string", "description": "Optional previous webn-* task ID to continue in the same Gemini Web conversation & account."},
 					"chat_url":      map[string]any{"type": "string", "description": "Optional existing https://gemini.google.com/app/<id> URL to continue."},
@@ -190,7 +190,7 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"prompt":        map[string]any{"type": "string", "description": "Task goal, constraints, and expected deliverable for Gemini Web Task Mode."},
-					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local reference files to upload natively (sensitive secrets/keys are blocked automatically)."},
+					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local reference files to upload natively."},
 					"extensions":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional Gemini Web Google extensions to invoke via @-mention (e.g. youtube, drive, gmail, docs)."},
 					"account":       map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
 					"continue_task": map[string]any{"type": "string", "description": "Optional previous webn-* task ID to continue in the same conversation."},
@@ -232,7 +232,7 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 				"properties": map[string]any{
 					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Local file paths to upload natively (video, audio, PDF, images, archives). Optional when continuing an existing chat via continue_task/chat_url."},
 					"prompt":        map[string]any{"type": "string", "description": "Analysis instructions or questions about the uploaded file(s)."},
-					"model":         map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web model override."},
+					"model":         map[string]any{"type": "string", "enum": []string{"pro", "thinking", "fast"}, "description": "Optional Gemini Web model override."},
 					"account":       map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
 					"continue_task": map[string]any{"type": "string", "description": "Optional previous media-analysis task ID to ask follow-ups without re-uploading."},
 					"chat_url":      map[string]any{"type": "string", "description": "Optional existing conversation URL."},
@@ -293,7 +293,7 @@ func webToolDefinitions(modelAndApp map[string]any) []map[string]any {
 					"prompt":        map[string]any{"type": "string", "description": "Specification or revision request for the Canvas document/app."},
 					"files":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional local reference files to upload."},
 					"save_to":       map[string]any{"type": "string", "description": "Optional local file path to write the extracted Canvas artifact content."},
-					"model":         map[string]any{"type": "string", "enum": []string{"", "pro", "thinking", "fast"}, "description": "Optional Gemini Web model override."},
+					"model":         map[string]any{"type": "string", "enum": []string{"pro", "thinking", "fast"}, "description": "Optional Gemini Web model override."},
 					"account":       map[string]any{"type": "string", "description": "Optional web account email substring or 'u:N'."},
 					"continue_task": map[string]any{"type": "string", "description": "Optional previous Canvas task ID to iteratively refine the same artifact."},
 					"chat_url":      map[string]any{"type": "string", "description": "Optional existing Canvas conversation URL."},
@@ -888,7 +888,13 @@ func (s *Server) formatNativeWebResult(res *webagent.NativeResult, task *webagen
 	if toolLbl == "" {
 		toolLbl = "ask"
 	}
-	fmt.Fprintf(&sb, "Gemini Web [%s] completed (task_id=%s, account=%s, %.1fs)\n", toolLbl, res.TaskID, acct, float64(res.DurationMs)/1000.0)
+	modelTag := ""
+	if res.ServedModel != "" {
+		modelTag = ", model=" + res.ServedModel
+	} else if res.Model != "" {
+		modelTag = ", model=" + res.Model
+	}
+	fmt.Fprintf(&sb, "Gemini Web [%s] completed (task_id=%s, account=%s%s, %.1fs)\n", toolLbl, res.TaskID, acct, modelTag, float64(res.DurationMs)/1000.0)
 	if res.FailoverFrom != "" {
 		fmt.Fprintf(&sb, "[Auto-failover] %s -> %s\n", res.FailoverFrom, acct)
 	}

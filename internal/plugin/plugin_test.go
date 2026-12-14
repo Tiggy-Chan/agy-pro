@@ -38,10 +38,15 @@ func TestPluginInstallInspectUninstall(t *testing.T) {
 		t.Fatalf("unexpected plugin.json: %+v", mf)
 	}
 
-	// Verify mcp_config.json and hooks.json point at our Go binary
+	// Verify mcp_config.json and hooks.json point at our Go binary and expose eager high-frequency web tools.
 	mcRaw, err := os.ReadFile(filepath.Join(dir, "mcp_config.json"))
 	if err != nil || !strings.Contains(string(mcRaw), "/usr/local/bin/agy-pro") {
 		t.Fatalf("unexpected mcp_config.json: %s err=%v", string(mcRaw), err)
+	}
+	for _, eagerTool := range []string{"gemini_web_ask", "gemini_web_analyze_media", "gemini_web_deep_research", "gemini_web_task", "gemini_web_canvas", "gemini_web_workspace", "gemini_web_video"} {
+		if !strings.Contains(string(mcRaw), eagerTool) {
+			t.Fatalf("expected eager tool %q in mcp_config.json: %s", eagerTool, string(mcRaw))
+		}
 	}
 	hkRaw, err := os.ReadFile(filepath.Join(dir, "hooks.json"))
 	if err != nil || !strings.Contains(string(hkRaw), "PreInvocation") || !strings.Contains(string(hkRaw), "_hook") {
@@ -58,12 +63,17 @@ func TestPluginInstallInspectUninstall(t *testing.T) {
 		"hooks.json",
 		"rules/AGENTS.md",
 		"skills/agy-pro-colab/SKILL.md",
-		"skills/agy-pro-web-agent/SKILL.md",
+		"skills/web-research/SKILL.md",
+		"skills/web-offload/SKILL.md",
+		"skills/web-media/SKILL.md",
 		"sidecars/colab-guard/sidecar.json",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
 			t.Fatalf("expected plugin file %s: %v", rel, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "skills", "agy-pro-web-agent")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy agy-pro-web-agent skill dir cleaned up on install")
 	}
 
 	st := InspectStatusInDirs(dir, skillsDir)
@@ -137,13 +147,22 @@ func TestPluginWebDelegationPolicyRulesAndSync(t *testing.T) {
 	if res.WebPolicy != "balanced" || InspectStatus(dir).WebPolicy != "balanced" {
 		t.Fatalf("expected balanced web policy, got res=%q st=%q", res.WebPolicy, InspectStatus(dir).WebPolicy)
 	}
-	skillRaw, err := os.ReadFile(filepath.Join(dir, "skills", "agy-pro-web-agent", "SKILL.md"))
-	if err != nil || !strings.Contains(string(skillRaw), "Decision Matrix") || !strings.Contains(string(skillRaw), "Stay Native") {
-		t.Fatalf("expected decision matrix in agy-pro-web-agent SKILL.md: err=%v", err)
-	}
-	for _, kw := range []string{"gemini_web_video", "gemini_web_music", "gemini_web_canvas", "gemini_web_workspace", "continue_task"} {
-		if !strings.Contains(string(skillRaw), kw) {
-			t.Fatalf("expected %q in agy-pro-web-agent SKILL.md", kw)
+	for _, tc := range []struct {
+		rel string
+		kws []string
+	}{
+		{"skills/web-research/SKILL.md", []string{"gemini_web_deep_research", "gemini_web_task", "continue_task"}},
+		{"skills/web-offload/SKILL.md", []string{"gemini_web_ask", "gemini_web_canvas", "agy-pro web ask --raw"}},
+		{"skills/web-media/SKILL.md", []string{"gemini_web_analyze_media", "gemini_web_video", "gemini_web_music", "gemini_web_workspace"}},
+	} {
+		skillRaw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(tc.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.rel, err)
+		}
+		for _, kw := range tc.kws {
+			if !strings.Contains(string(skillRaw), kw) {
+				t.Fatalf("expected %q in %s", kw, tc.rel)
+			}
 		}
 	}
 

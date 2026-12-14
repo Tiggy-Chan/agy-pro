@@ -135,6 +135,11 @@ func ProbeAllWebQuotas(ctx context.Context, opts QuotaProbeOptions) ([]*WebQuota
 	pCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Fast path: query structured usage RPC directly over HTTP when accounts & cookies are already cached.
+	if directResults, ok := tryProbeAllQuotasDirect(pCtx, opts); ok && len(directResults) > 0 {
+		return directResults, nil
+	}
+
 	cdpURL, _, err := EnsureCDP(pCtx, opts.Store, opts.CDPURL)
 	if err != nil {
 		return nil, err
@@ -247,6 +252,10 @@ func ProbeAllWebQuotas(ctx context.Context, opts QuotaProbeOptions) ([]*WebQuota
 		} else {
 			_ = opts.Store.ReplaceAccounts(results)
 		}
+		// Refresh local cookie snapshot opportunistically while Chrome is already open.
+		cCtx, cCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		_, _ = CaptureBrowserCookies(cCtx, opts.Store, cdpURL)
+		cCancel()
 	}
 	return results, nil
 }
@@ -567,6 +576,45 @@ func stripUpsellLines(text string) string {
 	return strings.Join(kept, "\n")
 }
 
+// IsDowngradeBanner reports whether a page notice or reply excerpt indicates Gemini Web
+// silently fell back / downgraded from a flagship Pro/Neon model to a lower-tier fast model
+// due to server congestion or quota exhaustion.
+func IsDowngradeBanner(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	low := strings.ToLower(text)
+	for _, pat := range []string{
+		"switched to flash",
+		"switched to hydrogen",
+		"switched to fast",
+		"using a faster model",
+		"temporarily using flash",
+		"temporarily using hydrogen",
+		"temporarily using a faster",
+		"fell back to flash",
+		"fell back to fast",
+		"due to high demand",
+		"experiencing high demand",
+		"high demand right now",
+		"已切换至快速",
+		"已切换到快速",
+		"已切换至 hydrogen",
+		"已切换至 flash",
+		"已自动切换",
+		"暂时使用较快",
+		"因流量较高",
+		"因需求较高",
+		"模型拥堵",
+		"当前使用人数较多",
+	} {
+		if strings.Contains(low, pat) || strings.Contains(text, pat) {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseLimitBanner detects Gemini Web rate-limit or model-fallback banners passively from page text.
 func ParseLimitBanner(text string) string {
 	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
@@ -579,7 +627,7 @@ func ParseLimitBanner(text string) string {
 			strings.Contains(low, "usage limit reached") ||
 			strings.Contains(low, "you've hit your limit") ||
 			strings.Contains(low, "limit for gemini") ||
-			strings.Contains(low, "switched to flash") ||
+			IsDowngradeBanner(ln) ||
 			strings.Contains(ln, "已达到上限") ||
 			strings.Contains(ln, "已达使用限额") ||
 			strings.Contains(ln, "达到限额") {

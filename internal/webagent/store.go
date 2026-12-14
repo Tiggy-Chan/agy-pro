@@ -382,6 +382,73 @@ func PickBestAccountFrom(accounts []*WebQuota, activeAccount, strategy string, n
 	return cloneWebQuota(best)
 }
 
+// PickAccountForDispatch selects an account for a new unpinned request.
+// Under "drain" strategy it sticks to the preferred active account until exhausted.
+// Under "balanced" strategy (default), when multiple top-tier accounts are ready with healthy
+// scores (within 25 points of the highest score), it round-robins across them using a tiny
+// cross-process counter in StateDir so parallel `agy-pro web ask` scripts spread load across
+// all Pro/Ultra accounts instead of piling onto a single slot.
+func (s *Store) PickAccountForDispatch(accounts []*WebQuota, activeAccount, strategy string, now float64) *WebQuota {
+	if len(accounts) == 0 {
+		return nil
+	}
+	if strings.EqualFold(strategy, WebStrategyDrain) {
+		return PickBestAccountFrom(accounts, activeAccount, strategy, now)
+	}
+	bestScore := -2.0
+	type scored struct {
+		q     *WebQuota
+		score float64
+	}
+	var ready []scored
+	for _, a := range accounts {
+		if a == nil {
+			continue
+		}
+		sc := a.EffectiveScore(now)
+		if sc < 0 {
+			continue
+		}
+		if sc > bestScore {
+			bestScore = sc
+		}
+		ready = append(ready, scored{q: a, score: sc})
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	var eligible []*WebQuota
+	for _, r := range ready {
+		if bestScore-r.score <= 25.0 {
+			eligible = append(eligible, r.q)
+		}
+	}
+	if len(eligible) <= 1 || s == nil {
+		return PickBestAccountFrom(accounts, activeAccount, strategy, now)
+	}
+	idx := s.nextDispatchSlot(len(eligible))
+	return cloneWebQuota(eligible[idx])
+}
+
+func (s *Store) nextDispatchSlot(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := filepath.Join(s.StateDir, "web-dispatch-rr")
+	var cur int
+	if raw, err := os.ReadFile(p); err == nil {
+		if v, pErr := strconv.Atoi(strings.TrimSpace(string(raw))); pErr == nil && v >= 0 {
+			cur = v
+		}
+	}
+	slot := cur % n
+	_ = os.MkdirAll(s.StateDir, 0o700)
+	_ = vault.AtomicWriteFile(p, []byte(strconv.Itoa(cur+1)+"\n"), 0o600)
+	return slot
+}
+
 // PickNextFallbackAccount picks the best available account excluding `excludeKey`.
 func PickNextFallbackAccount(accounts []*WebQuota, excludeEmail string, excludeAuthUser int, now float64) *WebQuota {
 	var best *WebQuota

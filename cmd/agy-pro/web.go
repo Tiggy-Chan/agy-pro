@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -581,13 +582,16 @@ func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args
 	tool := defaultTool
 	timeoutSec := 0
 	asJSON := false
+	rawMode := false
+	readStdin := false
+	allowDowngrade := false
 	asyncMode := false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println(`Usage: agy-pro web ask|task|research|video|music|canvas|image|media|yt "<prompt>" [--file <path>]... [--tool task|deep_research|video|music|canvas|image] [--ext youtube,drive,gmail,...] [--gem <id|url>] [--continue <task_id|url>] [--model pro|thinking|fast] [--account <email|u:N>] [--save <path>] [--out <media_path>] [--async] [--timeout <sec>] [--json]`)
+			fmt.Println(`Usage: agy-pro web ask|task|research|video|music|canvas|image|media|yt "<prompt>" [--file <path>]... [--tool task|deep_research|video|music|canvas|image] [--ext youtube,drive,gmail,...] [--gem <id|url>] [--continue <task_id|url>] [--model pro|thinking|fast] [--account <email|u:N>] [--save <path>] [--out <media_path>] [--raw|-q] [--stdin] [--allow-downgrade] [--async] [--timeout <sec>] [--json]`)
 			return 0
 		case (a == "--file" || a == "-f" || a == "--attach") && i+1 < len(args):
 			files = append(files, args[i+1])
@@ -650,6 +654,12 @@ func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args
 			asyncMode = true
 		case a == "--json":
 			asJSON = true
+		case a == "--raw" || a == "-r" || a == "-q" || a == "--quiet":
+			rawMode = true
+		case a == "--stdin" || a == "-":
+			readStdin = true
+		case a == "--allow-downgrade":
+			allowDowngrade = true
 		case strings.HasPrefix(a, "-"):
 			fmt.Fprintf(os.Stderr, "%s %s\n", ui.SRedB.Render(i18n.T("common.error_prefix")), i18n.T("common.unknown_flag", a))
 			return 2
@@ -659,6 +669,21 @@ func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args
 	}
 
 	prompt := strings.TrimSpace(strings.Join(promptParts, " "))
+	if readStdin {
+		stdinBytes, sErr := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+		if sErr != nil {
+			fmt.Fprintf(os.Stderr, "%s read stdin: %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), sErr)
+			return 2
+		}
+		stdinText := strings.TrimSpace(string(stdinBytes))
+		if stdinText != "" {
+			if prompt == "" {
+				prompt = stdinText
+			} else {
+				prompt = prompt + "\n\n" + stdinText
+			}
+		}
+	}
 	if prompt == "" {
 		fmt.Fprintf(os.Stderr, "%s prompt is required\n", ui.SRedB.Render(i18n.T("common.error_prefix")))
 		return 2
@@ -681,13 +706,14 @@ func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args
 
 	wait := !asyncMode
 	req := webagent.NativeRequest{
-		Prompt:       prompt,
-		Files:        files,
-		Tool:         webagent.NormalizeNativeTool(tool),
-		Extensions:   exts,
-		Gem:          gem,
-		Model:        model,
-		Account:      account,
+		Prompt:         prompt,
+		Files:          files,
+		Tool:           webagent.NormalizeNativeTool(tool),
+		Extensions:     exts,
+		Gem:            gem,
+		Model:          model,
+		AllowDowngrade: allowDowngrade,
+		Account:        account,
 		ChatURL:      chatURL,
 		ContinueTask: continueTask,
 		SaveTo:       saveTo,
@@ -725,19 +751,37 @@ func cmdWebNative(v *vault.Vault, defaultTool string, defaultExts []string, args
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		if rawMode {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s %v\n", ui.SRedB.Render(i18n.T("common.error_prefix")), err)
+		}
 		return 1
+	}
+	if rawMode {
+		if res.CanvasContent != "" {
+			fmt.Println(res.CanvasContent)
+		} else if res.Reply != "" {
+			fmt.Println(res.Reply)
+		}
+		return 0
 	}
 	acct := res.Account
 	if acct == "" {
 		acct = fmt.Sprintf("u:%d", res.AuthUser)
 	}
-	fmt.Printf("%s Gemini Web [%s] (%s · %s · %.1fs)\n", ui.SGoodB.Render("✓"), func() string {
+	modelSuffix := ""
+	if res.ServedModel != "" {
+		modelSuffix = " · " + res.ServedModel
+	} else if res.Model != "" {
+		modelSuffix = " · " + res.Model
+	}
+	fmt.Printf("%s Gemini Web [%s] (%s · %s%s · %.1fs)\n", ui.SGoodB.Render("✓"), func() string {
 		if res.Tool == "" {
 			return "ask"
 		}
 		return res.Tool
-	}(), res.TaskID, acct, float64(res.DurationMs)/1000.0)
+	}(), res.TaskID, acct, modelSuffix, float64(res.DurationMs)/1000.0)
 	if res.PageURL != "" {
 		fmt.Printf("  chat:  %s\n", ui.SDim.Render(res.PageURL))
 	}

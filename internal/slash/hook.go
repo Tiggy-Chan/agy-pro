@@ -112,6 +112,17 @@ func RunHook(stateDir string, stdin io.Reader, stdout io.Writer) int {
 	}
 	cmd := ParseCommand(in.LastUserInput)
 	if cmd.Kind == CmdNone {
+		if stateDir == "" {
+			stateDir = os.Getenv("AGY_PRO_STATE_DIR")
+		}
+		if hint := buildWebRouteHint(stateDir, nil, in); hint != "" {
+			writeHookJSON(stdout, hookResponse{
+				InjectSteps: []hookStep{
+					{SystemMessage: &hookSystemMessage{SystemMessage: hint}},
+				},
+			})
+			return 0
+		}
 		writeHookJSON(stdout, hookResponse{})
 		return 0
 	}
@@ -147,6 +158,18 @@ func HandlePreInvocation(v *vault.Vault, stdin io.Reader, stdout io.Writer) int 
 	}
 	cmd := ParseCommand(in.LastUserInput)
 	if cmd.Kind == CmdNone {
+		stateDir := ""
+		if v != nil {
+			stateDir = v.StateDir
+		}
+		if hint := buildWebRouteHint(stateDir, v, in); hint != "" {
+			writeHookJSON(stdout, hookResponse{
+				InjectSteps: []hookStep{
+					{SystemMessage: &hookSystemMessage{SystemMessage: hint}},
+				},
+			})
+			return 0
+		}
 		writeHookJSON(stdout, hookResponse{})
 		return 0
 	}
