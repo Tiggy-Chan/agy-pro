@@ -31,6 +31,19 @@ SECTION_ORDER = [
     ("other", "### 📝 Other Changes"),
 ]
 
+SECTION_ORDER_ZH = [
+    ("feat", "### ✨ 新增功能"),
+    ("fix", "### 🐛 问题修复"),
+    ("perf", "### ⚡ 体验与性能优化"),
+    ("refactor", "### ⚡ 体验与性能优化"),
+    ("docs", "### 📚 文档与维护"),
+    ("test", "### 📚 文档与维护"),
+    ("ci", "### 📚 文档与维护"),
+    ("build", "### 📚 文档与维护"),
+    ("chore", "### 📚 文档与维护"),
+    ("other", "### 📝 其他变更"),
+]
+
 CONV_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$")
 RELEASE_BUMP_RE = re.compile(r"^chore\(release\):\s*bump version\b", re.IGNORECASE)
 
@@ -119,20 +132,23 @@ def collect_commits(prev_tag: str, tag: str) -> list[tuple[str, str, str]]:
     return commits
 
 
-def render_from_git(prev_tag: str, tag: str, repo: str) -> str:
+def render_from_git(prev_tag: str, tag: str, repo: str, lang: str = "en") -> str:
     commits = collect_commits(prev_tag, tag)
     if not commits:
-        return f"Release `{tag}`."
+        return f"发布 `{tag}`。" if lang == "zh" else f"Release `{tag}`."
 
     # Hide pure version-bump commits when substantive commits exist in the same release.
     non_bump = [c for c in commits if not RELEASE_BUMP_RE.match(c[1])]
     if non_bump:
         commits = non_bump
 
+    sec_spec = SECTION_ORDER_ZH if lang == "zh" else SECTION_ORDER
+    other_heading = "### 📝 其他变更" if lang == "zh" else "### 📝 Other Changes"
+
     buckets: dict[str, list[str]] = {}
-    heading_by_type = dict(SECTION_ORDER)
+    heading_by_type = dict(sec_spec)
     ordered_headings: list[str] = []
-    for _, h in SECTION_ORDER:
+    for _, h in sec_spec:
         if h not in ordered_headings:
             ordered_headings.append(h)
 
@@ -142,11 +158,11 @@ def render_from_git(prev_tag: str, tag: str, repo: str) -> str:
             ctype = m.group("type").lower()
             scope = (m.group("scope") or "").strip()
             desc = m.group("desc").strip()
-            heading = heading_by_type.get(ctype, "### 📝 Other Changes")
+            heading = heading_by_type.get(ctype, other_heading)
             prefix = f"**{scope}**: " if scope else ""
             item = f"- {prefix}{desc} (`{sha}`)"
         else:
-            heading = "### 📝 Other Changes"
+            heading = other_heading
             item = f"- {subj} (`{sha}`)"
 
         # Include concise sub-bullets from commit body when present.
@@ -167,13 +183,27 @@ def render_from_git(prev_tag: str, tag: str, repo: str) -> str:
     return "\n\n".join(sections)
 
 
+def wrap_zh_details(zh_body: str) -> str:
+    return (
+        "<details>\n"
+        "<summary>🇨🇳 中文更新说明 (Chinese Release Notes)</summary>\n\n"
+        f"{zh_body.strip()}\n\n"
+        "</details>"
+    )
+
+
 def build_release_notes(tag: str, changelog_path: Path, repo: str) -> str:
     norm_tag = normalize_tag(tag)
     prev_tag = find_previous_tag(norm_tag)
 
     body = extract_changelog_section(changelog_path, norm_tag)
     if not body:
-        body = render_from_git(prev_tag, norm_tag, repo)
+        en_body = render_from_git(prev_tag, norm_tag, repo, lang="en")
+        zh_body = render_from_git(prev_tag, norm_tag, repo, lang="zh")
+        body = en_body + "\n\n" + wrap_zh_details(zh_body)
+    elif "<details>" not in body and "中文更新说明" not in body:
+        zh_body = render_from_git(prev_tag, norm_tag, repo, lang="zh")
+        body = body.strip() + "\n\n" + wrap_zh_details(zh_body)
 
     parts = [body.strip()]
 
