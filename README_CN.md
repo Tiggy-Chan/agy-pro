@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README_CN.md"><strong>简体中文</strong></a>
+  <a href="README.md">English</a> · <a href="README_CN.md"><strong>简体中文</strong></a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
@@ -43,9 +43,10 @@
 
 ```bash
 agy-pro app --install-shortcut                             # 无感热切启动桌面端 + 原生 macOS .app / Win .lnk / Linux .desktop 快捷方式
-agy-pro plugin install                                     # 安装原生 Antigravity 插件 + 五视图 MCP 工作台 + 网页端自动分流规则/Skill
-agy-pro web login && agy-pro web quota                     # 一次登录持久化 Profile，之后全程后台无头静默扫描 /u/0..N 实时 5h/每周额度
+agy-pro plugin install                                     # 安装原生 Antigravity 插件 + 五视图 MCP 工作台 + 3 个意图型 Skill + PreInvocation 轻路由
+agy-pro web login && agy-pro web quota                     # 一次登录持久化 Profile，之后通过直连 RPC 秒级刷新 /u/0..N 实时 5h/每周额度
 agy-pro web policy balanced                                # 一键切换网页端自动分流档位（balanced | aggressive | quota-guard | manual）
+echo "diff..." | agy-pro web ask --raw --stdin "审一下"      # 纯 Go HTTP 直连旗舰模型（4 Neon/Carbon 防降级、0 AGY 额度、适合脚本并发）
 agy-pro handoff <会话ID> --to desktop                       # 安全离线单向交接 idle 会话（CLI ↔ 桌面端，活跃锁自动拒绝）
 agy-pro colab run train.ipynb --gpu G4,A100,L4 --in-place  # 云端 Colab GPU 跑 .ipynb / .py（多卡自动回退 + 跑完自动停机核验归零）
 agy-pro usage --month --export md -o usage-report.md       # 一键导出本月桌面端+CLI 合并用量、等值 API 价值与缓存省费报表
@@ -67,7 +68,9 @@ agy-pro usage --month --export md -o usage-report.md       # 一键导出本月�
   - **当前打开（`2`）**：基于官方 `~/.gemini/antigravity-cli/presence/*.lock` 非阻塞内核锁 `< 0.5ms` 精准探测本机真实打开的所有 `agy` 终端，展示实时账号、TTY、步数、**压缩次数（`CMP`）**、**实时上下文占用（`CTX`）**与底部完整画像（对话轮数 / 模型 / 子代理 / 占盘）。支持 `a` 切仅打开/历史、`f` 查看改动文件与产物、`e` 一键导出纯净 Markdown。
   - **用量统计与等值 API 估算（`3` / `agy-pro usage`）**：只读并发扫描本地桌面端 + CLI `conversations/*.db`，计算**等值 API 美元价值与缓存命中省费**，支持 **今日 / 7天 / 30天 / 本月 / 全部 / `--from..--to`** 周期、Unicode 趋势图（`▁▂▃▄▅▆▇█`）、按 `v` / `-w` / `--by-account` 切换「Top 会话 / 按项目 / 按账号分流」，以及 **`--export md|csv|json`** 一键导出报表。
   - **Colab 算力（`4` / `agy-pro colab`）**：纯 Go 零 Python 依赖直连 Google Colab（**直接复用号池已有 OAuth Token，无需二次登录**），聚合全号池 CU 余额、实时烧费、解锁 GPU 档位（`T4`/`L4`/`A100`/`G4`/`H100`）、90 天 FIFO 过期估算与**跨账号忘关机高亮告警**（`x`/`X` 一键停机核验归零）。完整支持 `new` / 跑完自动关机 `run` / 流式 `exec` / 文件传输（`ls`/`upload`/`download`）/ 多卡繁忙自动回退（`--gpu G4,A100,L4`）与官方 `/colab/ssh` 桥接。
-  - **网页端 AI 多账号池（`5` / `agy-pro web`）**：零依赖将 Gemini 网页端订阅（**Pro / Ultra 5x / Ultra 20x**）接入 `agy` CLI 与 Antigravity 桌面端作为原生子代理——首次执行 `agy-pro web login`（加 `--add` 连续添加多号）持久化隔离 Profile 后，三端（macOS / Linux / Windows）全程自动在后台 `--headless=new` 无头静默运行，免弹窗抢焦点；自动扫描 `/u/0..N` 全部账号实时 5 小时/每周额度并按订阅倍率排优（`Ultra 20x > Ultra 5x > Ultra > Pro > Free`），支持 `balanced`/`drain` 智能挑号与撞限流自动切号；默认走零依赖 **Local Tool-Bridge**（`gemini.google.com/app`，无需安装 `cloudflared`），也可选配后台守护 **Streamable HTTP MCP 网关**（`agy-pro web serve -d` + 纯 Go `agy-pro web setup-tunnel`），内置 8 个沙盒工作区工具与一键原子回滚（`agy-pro web rollback`），并通过 `agy-pro web policy <balanced|aggressive|quota-guard|manual>` 热同步 Antigravity 插件自动分流规则与 Skill。
+  - **网页端 AI 多账号池（`5` / `agy-pro web`）**：纯 Go 双引擎架构，把独立的 Google AI **Pro / Ultra 5x / Ultra 20x** 网页端额度池（0 Antigravity 额度消耗）无缝接入三端（macOS / Linux / Windows）。首次执行 `agy-pro web login`（加 `--add` 连续添加多号）持久化隔离 Profile 后即可免弹窗静默运行：
+    - **纯 Go HTTP 直连快车道 + 旗舰模型防降级守卫**：自动通过 CDP 抽取并缓存会话 Cookie（`0600` 权限），结构化 RPC 秒级刷新 `/u/0..N` 5h/每周额度（`source: direct_rpc`），常规问答、两步断点文件上传与 `--continue` 续接零浏览器标签页直连完成（`AGY_PRO_WEB_ENGINE=auto|direct|cdp`）。动态锁定每个账号解锁的最高智商模型（`4 Neon` / `4 Carbon`），协议层核验真实服务模型 ID/名称（`inner[39]`/`inner[42]`）及回复后 DOM 状态，**严拒拥堵静默降级**（`4 Hydrogen`/`Flash`）并自动切换池内下一个健康号。
+    - **全套网页原生能力 + 脚本级多号并发**：加固无头 CDP 引擎完整支持 **Task 模式**、**Deep Research**、**Canvas** 产物提取、**Veo** 视频 / **Lyria** 音乐生成、**2K Imagen** 与 **`@YouTube`/`@Google Drive`/`@Gmail`/`@Google Docs`** 扩展，并内置零依赖 **Local Tool-Bridge** 与可选 **Streamable HTTP MCP 网关**（`safe_patch` 原子回滚 `agy-pro web rollback`）。在 `balanced` 策略下，多路并发调用 `agy-pro web ask --raw --stdin` 会自动跨进程轮询分散到所有就绪 Pro/Ultra 账号。
 - **Antigravity 桌面端能力下放终端（零入侵纯外骨骼）**：
   - **FTS5 全历史正文检索（`agy-pro search` & `resume` 内 `Ctrl+F`）**：直连官方只读 `conversations_fts` 倒排索引，`< 5ms` 搜遍全部历史提问与回复正文并高亮上下文片段。
   - **跨项目全局 Prompt 历史搜索（`agy-pro history`）**：模糊检索 `~/.gemini/antigravity-cli/history.jsonl`，`Enter` 一键复制剪贴板、`Ctrl+R` 直达原会话。
@@ -76,7 +79,7 @@ agy-pro usage --month --export md -o usage-report.md       # 一键导出本月�
   - **动态防休眠 + 审批等待提醒 + 智能标签栏**：任务 `RUNNING` 时自动防系统休眠（macOS `caffeinate` / Windows `SetThreadExecutionState` / Linux `systemd-inhibit`）空闲即释放；除长任务完成与 429 切号外，等待你确认/审批超时自动推桌面通知并切 `⏸` 标签态；上下文超过 75% 时标签栏自动浮现 `[82%]` 高水位微标。
 - **Antigravity 桌面端 2.0 双核接入（`agy-pro app` + `agy-pro plugin install`）**：
   - **桌面端无感 429 热切启动器（`agy-pro app`）**：复刻零信任库改动临时 CA 环回代理启动 Antigravity 桌面端（仅拦截 Google AI 推理域名，Electron/内置浏览器原样 TCP 透传），内置 Electron 单实例防冲突检测（`--restart`）、切号桌面通知、运行中免重启切号（`agy-pro app switch <账号>`）与 `--install-shortcut` 独立快捷方式。
-  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成双池额度与路由策略控制（支持**手动点击锁定/解锁任意账号直切**）、**对话内 0-Token `/next` 热切 Hook 与裸命令补全**、跨端会话全文检索与一键 Handoff、Colab GPU 工作台、桌面端+CLI 合并 Token 用量与等值 API 价值分析、**Gemini 网页端多账号池与 10 个原生网页子代理 MCP 工具**（内置自动分流 `rules/AGENTS.md` 与 `agy-pro-web-agent` Skill），以及后台 `colab-guard` 防忘关机 Sidecar（空闲零网络请求，可 `--no-sidecar` 关闭）。
+  - **原生 MCP App 图形工作台（`agy-pro plugin install` / `agy-pro mcp`）**：纯 Go 零 Python 依赖的官方插件 + 单文件内嵌 `ui://` 工作台，直接挂载到 Antigravity 桌面端左侧栏（`global`）与对话右侧辅助栏（`aux_pane`），一屏集成双池额度与路由策略控制（支持**手动点击锁定/解锁任意账号直切**）、**双效 `PreInvocation` Hook**（对话内 0-Token `/next` 实时热切 + `<2ms` 纯本地网页端意图/低水位智能轻路由，不破坏历史 KV Cache）、跨端会话全文检索与一键 Handoff、Colab GPU 工作台、桌面端+CLI 合并 Token 用量与等值 API 价值分析、**19 个网页端与工作台 MCP 工具**（7 个高频网页工具 Eager 加载）+ **3 个随单二进制内嵌的中英双语意图型 Skill**（`web-research` / `web-offload` / `web-media`），以及后台 `colab-guard` 防忘关机 Sidecar（空闲零网络请求，可 `--no-sidecar` 关闭）。
 - **录屏与晒图隐私打码模式**：支持 `--mask`、`AGY_PRO_MASK=1` 或在 `agy-pro ui` 内按 `m` 一键开关，全界面自动将账号脱敏为 `al***@gmail.com`，录视频、截长图免后期马赛克。
 - **默认 90% Auto-compact（零 dotfiles 副作用）+ 中文 OSC-8 重影防护**：
   - 默认仅向子进程注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%`，绝不擅自改写 `~/.bashrc`/`~/.zshrc` 或系统环境变量（仅在显式追加 `--sync-shell` 时同步至 shell 配置 / Windows `HKCU\Environment`）。
@@ -163,7 +166,7 @@ agy-pro -- <agy原生参数...>                     # POSIX 显式透传全部�
 agy-pro ui [--mask]                            # 五视图交互面板（Tab/1-5 切视图，b 切策略，f 看改动文件，e 导 MD，x/X 停 Colab，m 打码）
 agy-pro status [-r] [--active] [--colab] [--web] # <5ms 双池看板（Gemini+Claude 总余量与分池冷却、--colab/--web 附带汇总、--reset、--json）
 agy-pro colab [status|new|run|exec|ssh|watch|stop] # 纯 Go Colab 算力监控、.ipynb/.py 运行、多卡回退、SSH 与 --auto-stop-idle
-agy-pro web [login|quota|run|use|policy|serve|stop|rollback|doctor] # Gemini 网页端多账号额度池、本地子代理委派、分流策略与一键回滚
+agy-pro web [ask|task|research|canvas|video|music|yt|login|quota|strategy|policy|run|serve|rollback|doctor] # 双引擎 Gemini 网页端池（直连 HTTP 旗舰防降级 + CDP）与 --raw --stdin 脚本并发 CLI
 agy-pro app [--restart|--install-shortcut|status|switch <账号>] # 桌面端 2.0 无感 429 热切、原生快捷方式与运行中免重启切号
 agy-pro plugin <install|status|uninstall>      # 一键安装原生 Antigravity 桌面端/CLI 插件、五视图 MCP 工作台与网页端自动分流规则/Skill
 agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # 桌面端+CLI 用量、等值 API 价值、-w/--by-account 与报表导出
@@ -201,6 +204,8 @@ agy-pro doctor [--mask]                        # 运行环境隔离、上游数�
 | `AGY_PRO_NO_AWAKE=1` | 关闭任务运行期间动态防系统休眠守卫 |
 | `AGY_PRO_NO_NOTIFY=1` | 关闭任务完成、等待审批与 429 切号系统桌面通知 |
 | `AGY_PRO_STATE_DIR` | 指定独立号池与状态目录（默认 `~/.local/state/agy-pro` 或 `%LOCALAPPDATA%\agy-pro`） |
+| `AGY_PRO_WEB_ENGINE` | 指定 Gemini 网页端引擎：`auto`（默认直连 HTTP 快车道 + CDP 兜底）、`direct` 或 `cdp` |
+| `AGY_PRO_WEB_IDLE_MIN` | 后台无头 Chrome 空闲自动休眠时长（分钟） |
 | `AGY_CLI_FORCE_OSC8=1` | 重新开启原生 `agy` 的 OSC-8 超链接（默认关闭以防中文路径重影） |
 
 </details>

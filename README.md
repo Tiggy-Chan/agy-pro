@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>English</strong></a> · <a href="README_CN.md">简体中文</a>
+  <a href="README.md"><strong>English</strong></a> · <a href="README_CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -43,9 +43,10 @@ Mount the embedded 5-tab **agy-pro Workbench** directly inside Antigravity Deskt
 
 ```bash
 agy-pro app --install-shortcut                          # Launch Desktop with 429 hot-swap + native macOS .app / Win .lnk / Linux .desktop
-agy-pro plugin install                                  # Install native Antigravity Plugin + 5-tab MCP App + web delegation rules/skill
-agy-pro web login && agy-pro web quota                  # Sign in once, then silently sweep /u/0..N Gemini Web 5h/7d quotas headless
-agy-pro web policy balanced                             # Auto-offload heavy read/test/review tasks to Gemini Web (balanced|aggressive|quota-guard|manual)
+agy-pro plugin install                                  # Install native Antigravity Plugin + 5-tab MCP App + 3 intent skills + PreInvocation router
+agy-pro web login && agy-pro web quota                  # Sign in once, then sweep /u/0..N Gemini Web 5h/7d quotas via sub-second direct RPC
+agy-pro web policy balanced                             # Set Gemini Web routing policy (balanced|aggressive|quota-guard|manual)
+echo "diff..." | agy-pro web ask --raw --stdin "Review" # Direct HTTP flagship 4 Neon/Carbon call (0 AGY quota, anti-downgrade, script-ready)
 agy-pro handoff <ID> --to desktop                       # Safely clone an idle session between CLI and Desktop (locked sessions rejected)
 agy-pro colab run train.ipynb --gpu G4,A100,L4 --in-place  # Execute .ipynb / .py on Colab GPU with multi-GPU fallback & auto-stop
 agy-pro usage --month --export md -o usage-report.md    # Export monthly Desktop + CLI token usage, equivalent API USD value & cache savings
@@ -67,7 +68,9 @@ agy-pro usage --month --export md -o usage-report.md    # Export monthly Desktop
   - **Open Sessions (`2`)**: Detects truly open `agy` terminals on this machine in `< 0.5ms` via non-blocking kernel locks (`flock` on Unix / `LockFileEx` on Windows) over `~/.gemini/antigravity-cli/presence/*.lock`, displaying live account, TTY, steps, **compaction count (`CMP`)**, **live context window size (`CTX`)**, and a rich session health strip (`turns`, `model`, `subagents`, `disk`). Press `a` for open/history, `f` to inspect modified files & artifacts, and `e` to export clean Markdown.
   - **Token Usage & API Value (`3` / `agy-pro usage`)**: Read-only parallel scanner over local Desktop + CLI `conversations/*.db` with **equivalent API USD value & prompt cache savings estimates**, **daily Unicode sparkline (`▁▂▃▄▅▆▇█`)**, **Today / 7d / 30d / Month / All / `--from..--to`** windows, **`v` / `-w` / `--by-account`** views (Top Sessions / By Project / By Account seamless dispatch), and **`--export md|csv|json`** report export.
   - **Colab GPU Pool (`4` / `agy-pro colab`)**: Pure-Go, zero-Python Google Colab compute-unit monitor & GPU runner reusing your existing vault OAuth tokens directly (zero re-login). Tracks CU balances, hourly burn rates, unlocked GPU tiers (`T4`/`L4`/`A100`/`G4`/`H100`), 90-day FIFO expiry, and active-VM forget-to-stop alerts (`x`/`X` one-key shutdown). Supports `new`, one-shot auto-stop `run`, live streaming `exec`, file sync (`ls`/`upload`/`download`), multi-GPU auto-fallback (`--gpu G4,A100,L4`), and official `/colab/ssh` WebSocket `ProxyCommand`.
-  - **Gemini Web AI Pool (`5` / `agy-pro web`)**: Zero-dependency Gemini Web multi-account pool & local coding subagent — sign in once via `agy-pro web login` (`--add` for multiple Pro/Ultra accounts), then automatically reuse the isolated Chrome profile silently via `--headless=new` across macOS, Linux, and Windows. Automatically sweeps `/u/0..N` live 5-hour & weekly web quotas with tier priority (`Ultra 20x > Ultra 5x > Ultra > Pro > Free`), routes tasks across accounts (`balanced`/`drain`) with automatic rate-limit failover, runs via zero-dependency **Local Tool-Bridge** (`gemini.google.com/app`) by default or optional background **Streamable HTTP MCP** gateway (`agy-pro web serve -d` + pure-Go `agy-pro web setup-tunnel`) with 8 sandboxed workspace tools and atomic `safe_patch` rollback (`agy-pro web rollback`), and ships built-in Antigravity auto-delegation policies (`agy-pro web policy <balanced|aggressive|quota-guard|manual>`).
+  - **Gemini Web AI Pool (`5` / `agy-pro web`)**: Dual-engine pure-Go bridge that unlocks your separate Google AI **Pro / Ultra 5x / Ultra 20x** web quota pool (zero Antigravity token drain) across macOS, Linux, and Windows. Sign in once via `agy-pro web login` (`--add` for multiple accounts):
+    - **Direct HTTP Fast Path + Strict Anti-Downgrade Guard**: Auto-captures session cookies (`0600`) via CDP once, refreshes `/u/0..N` 5h/weekly quotas in sub-second direct RPC (`source: direct_rpc`), and runs standard Q&A, resumable file uploads, and `--continue` directly over HTTP with zero browser tab overhead (`AGY_PRO_WEB_ENGINE=auto|direct|cdp`). Dynamically locks onto each account's smartest unlocked flagship model (`4 Neon` / `4 Carbon`) and inspects served model ID/name + DOM notices to **reject silent congestion downgrades** (`4 Hydrogen`/`Flash`), automatically failing over across ready accounts.
+    - **Full Native Web Capabilities & Parallel CLI**: Hardened headless Chrome CDP engine drives **Task Mode**, **Deep Research**, **Canvas** artifact extraction, **Veo** video & **Lyria** music generation, **2K Imagen**, and **`@YouTube`/`@Google Drive`/`@Gmail`/`@Google Docs`** extensions, alongside zero-dep **Local Tool-Bridge** / optional **Streamable HTTP MCP** gateway with atomic `safe_patch` rollback (`agy-pro web rollback`). Under `balanced` strategy, concurrent `agy-pro web ask --raw --stdin` calls automatically round-robin across all ready Pro/Ultra accounts.
 - **Desktop App Parity in the Terminal**:
   - **FTS5 Full-Text Search (`agy-pro search` & `Ctrl+F` in `agy-pro resume`)**: Queries official `agy`'s read-only `conversations_fts` index in `< 5ms` across all historical user prompts and AI replies with highlighted snippets.
   - **Global Prompt History (`agy-pro history`)**: Fuzzy-search `~/.gemini/antigravity-cli/history.jsonl` across all projects — `Enter` copies to clipboard, `Ctrl+R` resumes the original session.
@@ -76,7 +79,7 @@ agy-pro usage --month --export md -o usage-report.md    # Export monthly Desktop
   - **Dynamic Keep Awake + Smart Notifications + Live Tab Titles**: Prevents OS idle sleep *only* while `RUNNING` (`caffeinate` / Win32 `SetThreadExecutionState` / `systemd-inhibit`), sends desktop alerts on >=30s completion, 429 failover, or unattended approval/question gates (`⏸`), and syncs live tab titles with spinner, `⏸` waiting indicator, and `[82%]` high-context watermark badge.
 - **Antigravity Desktop App 2.0 Integration (`agy-pro app` + `agy-pro plugin install`)**:
   - **Seamless 429 Hot-Swap for Desktop (`agy-pro app`)**: Launches Antigravity Desktop behind the exact same zero-trust-store ephemeral loopback proxy (`HTTPS_PROXY` + `SSL_CERT_FILE`, intercepting only Google AI endpoints so Electron/Chromium and the built-in browser pass through raw TCP untouched), with single-instance detection (`--restart`), OS desktop switch notifications, live manual hot-swap (`agy-pro app switch <acct>`), and optional `--install-shortcut`.
-  - **Native MCP App Workbench (`agy-pro plugin install` / `agy-pro mcp`)**: Pure-Go, zero-Python Antigravity Plugin + embedded single-file `ui://` MCP App mounted directly in Antigravity Desktop's left sidebar (`global`) and chat side panel (`aux_pane`) — unifying Dual-Pool Quota & Strategy Control with **one-click manual account Lock/Unlock & live hot-swap**, **0-token `/next` PreInvocation slash hook** (`~/.gemini/config/skills/next`), Cross-Surface Session Search & One-Click Handoff, Google Colab GPU Workbench, Desktop + CLI Token Usage & API Value, **Gemini Web AI Multi-Account Pool & 10 Native Subagent MCP Tools** (with bundled `rules/AGENTS.md` + `agy-pro-web-agent` Skill), and an optional `colab-guard` burn-rate Sidecar.
+  - **Native MCP App Workbench (`agy-pro plugin install` / `agy-pro mcp`)**: Pure-Go, zero-Python Antigravity Plugin + embedded single-file `ui://` MCP App mounted directly in Antigravity Desktop's left sidebar (`global`) and chat side panel (`aux_pane`) — unifying Dual-Pool Quota & Strategy Control with **one-click manual account Lock/Unlock & live hot-swap**, **dual-purpose `PreInvocation` Hook** (0-token `/next` live hot-swap + `<2ms` zero-network smart web intent/quota router, KV-cache safe), Cross-Surface Session Search & One-Click Handoff, Google Colab GPU Workbench, Desktop + CLI Token Usage & API Value, **19 Gemini Web & Workbench MCP Tools** (7 high-frequency web tools eager-loaded) + **3 embedded bilingual intent skills** (`web-research`, `web-offload`, `web-media`) compiled straight into the single binary, and an optional `colab-guard` burn-rate Sidecar.
 - **Privacy Mask Mode for Demos & Screenshots**: Pass `--mask`, set `AGY_PRO_MASK=1`, or press `m` live inside `agy-pro ui` to obscure account emails (`al***@gmail.com`) across every CLI table, TUI view, and launch banner.
 - **Zero-Dotfile Default Auto-Compact (90%) & CJK OSC-8 Guard**:
   - Defaults `AGY_CLI_AUTO_COMPACT_OVERRIDE=90%` strictly on child `agy` processes (zero `~/.bashrc`/`~/.zshrc` or Windows `HKCU\Environment` edits unless you explicitly pass `--sync-shell`).
@@ -164,7 +167,7 @@ agy-pro -- <native agy flags...>               # POSIX explicit passthrough (e.g
 agy-pro ui [--mask]                            # 5-tab TUI dashboard (Pool / Open Sessions / Token Usage / Colab / Web AI; b strategy, m mask)
 agy-pro status [-r] [--active] [--colab] [--web] # <5ms dual-pool board (Gemini+Claude totals, per-pool cooldowns, --colab/--web, --reset, --json)
 agy-pro colab [status|new|run|exec|ssh|watch|stop] # Pure-Go Colab GPU pool, .ipynb/.py runner, auto-fallback, SSH & --auto-stop-idle
-agy-pro web [login|quota|run|use|policy|serve|stop|rollback|doctor] # Gemini Web multi-account pool, live 5h/7d quotas & native coding subagent
+agy-pro web [ask|task|research|canvas|video|music|yt|login|quota|strategy|policy|run|serve|rollback|doctor] # Dual-engine Gemini Web pool (Direct HTTP flagship 4 Neon/Carbon + CDP) & --raw --stdin CLI
 agy-pro app [--restart|--install-shortcut|status|switch <acct>] # Antigravity Desktop 2.0 429 hot-swap, native shortcut & live switching
 agy-pro plugin <install|status|uninstall>      # Install native Antigravity Desktop/CLI Plugin + 5-tab MCP App workbench & web-agent rules/skill
 agy-pro usage [--today|--7d|--30d|--month|--all] [--export md|csv] # Desktop+CLI usage, API USD value, -w/--by-account & reports
@@ -202,6 +205,8 @@ agy-pro doctor [--mask]                        # Environment isolation, upstream
 | `AGY_PRO_NO_AWAKE=1` | Disable dynamic Keep Awake sleep guard while `RUNNING` |
 | `AGY_PRO_NO_NOTIFY=1` | Disable desktop notifications for completion, approval wait & 429 failover |
 | `AGY_PRO_STATE_DIR` | Override isolated account vault directory (default `~/.local/state/agy-pro` or `%LOCALAPPDATA%\agy-pro`) |
+| `AGY_PRO_WEB_ENGINE` | Select Gemini Web transport: `auto` (default: Direct HTTP fast path + CDP fallback), `direct`, or `cdp` |
+| `AGY_PRO_WEB_IDLE_MIN` | Idle minutes before auto-sleeping the background headless Chrome instance |
 | `AGY_CLI_FORCE_OSC8=1` | Re-enable native `agy` OSC-8 terminal hyperlinks (disabled by default to guard CJK paths) |
 
 </details>
