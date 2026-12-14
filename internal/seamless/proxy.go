@@ -785,6 +785,14 @@ func (p *Proxy) handleInterceptedHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// Case 3: Quota 429 / gRPC 8 RESOURCE_EXHAUSTED before any response payload bytes emitted!
 		if isQuotaExhausted(resp.StatusCode, grpcStatus, grpcMsg, bodyEmpty) {
+			// Non-inference metadata/ACL/telemetry RPCs (e.g. writeTrajectoryAcls, fetchConfig)
+			// can hit transient per-endpoint 429s even when the account has ample model quota.
+			// Never trigger account failover or mark a 30m cooldown for those side-channel calls.
+			if isNonInferenceMetadataRequest(r.URL.Path) {
+				p.logf("NON-INFERENCE 429 passthrough acct=%s path=%s (skipping failover/cooldown)", email, r.URL.Path)
+				lastResp, lastReader = resp, br
+				break
+			}
 			var plain429 []byte
 			if !bodyEmpty {
 				origBR := br
@@ -1123,6 +1131,31 @@ func isInferenceRequest(urlPath string) bool {
 		strings.Contains(low, "predictionservice") ||
 		strings.Contains(low, "streamgenerate") ||
 		strings.Contains(low, "/generate")
+}
+
+// isNonInferenceMetadataRequest identifies side-channel ACL, analytics, config, and
+// metadata endpoints whose transient HTTP 429s must NOT trigger model quota failover.
+func isNonInferenceMetadataRequest(urlPath string) bool {
+	low := strings.ToLower(urlPath)
+	for _, seg := range []string{
+		"writetrajectoryacls",
+		"recordtrajectoryanalytics",
+		"fetchconfig",
+		"listexperiments",
+		"cascadenuxes",
+		"fetchuserinfo",
+		"fetchadmincontrols",
+		"fetchavailablemodels",
+		"retrieveuserquotasummary",
+		"loadcodeassist",
+		"telemetry",
+		"logevent",
+	} {
+		if strings.Contains(low, seg) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractModelFromRequest(r *http.Request, bodyBytes []byte) string {

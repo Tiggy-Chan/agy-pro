@@ -922,3 +922,129 @@ func TestSeamlessPoolBucketRoutingAndPassiveQuotaSniff(t *testing.T) {
 		t.Fatalf("expected passively sniffed H5=65%% C7=55%%, got %+v", qa)
 	}
 }
+
+func TestSeamlessNonInference429DoesNotFailover(t *testing.T) {
+	var aclHits, genHits atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "writeTrajectoryAcls") {
+			aclHits.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"message":"transient acl limit"}}`))
+			return
+		}
+		genHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("auth=" + r.Header.Get("Authorization")))
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	upURL, _ := url.Parse(upstream.URL)
+	prov := &fakeProvider{
+		accounts: []struct{ email, token string }{
+			{"alice@gmail.com", "tok-alice"},
+			{"bob@gmail.com", "tok-bob"},
+		},
+	}
+	p, err := Start(Options{
+		Provider:       prov,
+		InterceptHosts: []string{upURL.Hostname()},
+		UpstreamTLS:    &tls.Config{InsecureSkipVerify: true},
+		TempDir:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer p.Close()
+
+	pURL, _ := url.Parse(p.ProxyURL())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pURL),
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{RootCAs: p.CA().CertPool()},
+		},
+	}
+
+	// 1. Transient 429 on writeTrajectoryAcls must pass through without switching away from alice.
+	aclReq, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:writeTrajectoryAcls", strings.NewReader(`{}`))
+	aclReq.Header.Set("Authorization", "Bearer tok-alice")
+	aclResp, err := client.Do(aclReq)
+	if err != nil {
+		t.Fatalf("ACL Do failed: %v", err)
+	}
+	_, _ = io.ReadAll(aclResp.Body)
+	_ = aclResp.Body.Close()
+	if aclResp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 passthrough on writeTrajectoryAcls, got %d", aclResp.StatusCode)
+	}
+	if aclHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream hit (no failover retry), got %d", aclHits.Load())
+	}
+
+	// 2. Subsequent inference request must still use alice (not switched to bob).
+	genReq, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:streamGenerateContent", strings.NewReader(`{}`))
+	genReq.Header.Set("Authorization", "Bearer tok-alice")
+	genResp, err := client.Do(genReq)
+	if err != nil {
+		t.Fatalf("Gen Do failed: %v", err)
+	}
+	body, _ := io.ReadAll(genResp.Body)
+	_ = genResp.Body.Close()
+	if string(body) != "auth=Bearer tok-alice" {
+		t.Fatalf("expected alice to stay active after non-inference 429, got %q", string(body))
+	}
+}
+
+func TestSeamlessFailedRefreshDoesNotThrottle401Retry(t *testing.T) {
+	tmp := t.TempDir()
+	v := vault.New(tmp)
+	email := "bob@gmail.com"
+	sid := vault.SlotIDForEmail(email)
+	tokPath := filepath.Join(v.AccountsDir, sid, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	writeTok := func(tok string, exp time.Time) {
+		raw, _ := json.Marshal(map[string]any{
+			"id_token_email": email,
+			"token": map[string]any{
+				"access_token":  tok,
+				"refresh_token": "r-bob",
+				"expiry":        exp.UTC().Format(time.RFC3339),
+			},
+		})
+		if err := vault.AtomicWriteFile(tokPath, raw, 0o600); err != nil {
+			t.Fatalf("write token: %v", err)
+		}
+	}
+	writeTok("expired-tok", time.Now().Add(-5*time.Minute))
+
+	origProbe := probeAccountCLIFn
+	var attempt atomic.Int32
+	probeAccountCLIFn = func(acct *vault.Account, agyBin string, timeout time.Duration) *vault.Quota {
+		n := attempt.Add(1)
+		if n == 1 {
+			// First refresh attempt times out / fails without updating disk token.
+			return &vault.Quota{Error: "timeout"}
+		}
+		// Second attempt succeeds and writes a brand-new unexpired token.
+		writeTok("fresh-tok-2", time.Now().Add(time.Hour))
+		return &vault.Quota{}
+	}
+	defer func() { probeAccountCLIFn = origProbe }()
+
+	p := NewVaultTokenProvider(v, "fake-agy", email, 0, true, nil)
+
+	// 1. Non-forced check fails cleanly instead of returning expired token and stamping a 15s lock.
+	if _, tok, err := p.Current(); err == nil || tok != "" {
+		t.Fatalf("expected error on expired unrefreshed token, got tok=%q err=%v", tok, err)
+	}
+
+	// 2. Immediate forced 401 refresh must NOT be blocked by the 15s throttle and must succeed.
+	tok, ok := p.Refresh(email)
+	if !ok || tok != "fresh-tok-2" {
+		t.Fatalf("expected immediate 401 Refresh to succeed with fresh-tok-2, got ok=%v tok=%q", ok, tok)
+	}
+	if attempt.Load() != 2 {
+		t.Fatalf("expected 2 CLI probe attempts, got %d", attempt.Load())
+	}
+}

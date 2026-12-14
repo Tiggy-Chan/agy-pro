@@ -64,10 +64,11 @@ type VaultTokenProvider struct {
 	order           []string
 	cachedState     *vault.State
 	cachedStateAt   time.Time
-	cachedTokens    map[string]cachedTok
-	lastRefreshAt   map[string]time.Time
-	refreshInFlight map[string]chan struct{}
-	prewarmWg       sync.WaitGroup
+	cachedTokens      map[string]cachedTok
+	lastRefreshAt     map[string]time.Time
+	lastRefreshFailAt map[string]time.Time
+	refreshInFlight   map[string]chan struct{}
+	prewarmWg         sync.WaitGroup
 }
 
 type cachedTok struct {
@@ -766,14 +767,19 @@ func (p *VaultTokenProvider) ensureFreshToken(acct *vault.Account, forceRefresh 
 		return tok, nil
 	}
 
-	// Rate-limit completed CLI refreshes to at most once every 15s per account
+	// Rate-limit completed successful CLI refreshes to at most once every 15s per account.
+	// Failed/timed-out refreshes use a short backoff instead so they never lock out a subsequent 401 retry.
 	if time.Since(p.lastRefreshAt[acct.Email]) < 15*time.Second {
 		ct := p.cachedTokens[acct.Email]
 		p.mu.Unlock()
-		if ct.token != "" {
+		if ct.token != "" && (ct.expiry == 0 || ct.expiry > now+15) {
 			return ct.token, nil
 		}
 		return "", errors.New("token refresh throttled")
+	}
+	if !forceRefresh && p.lastRefreshFailAt != nil && time.Since(p.lastRefreshFailAt[acct.Email]) < 2*time.Second {
+		p.mu.Unlock()
+		return "", errors.New("token refresh recently failed")
 	}
 
 	waitCh := make(chan struct{})
@@ -790,15 +796,29 @@ func (p *VaultTokenProvider) ensureFreshToken(acct *vault.Account, forceRefresh 
 	// Trigger official silent OAuth refresh via detached `agy --print /usage` in isolated acct.HomeDir
 	_ = probeAccountCLIFn(acct, p.agyBin, 25*time.Second)
 	tok, exp := readBestTokenFromDisk(acct)
+	nowAfter := float64(time.Now().UnixNano()) / 1e9
+	stillExpired := exp > 0 && exp <= nowAfter+15
+	unchangedForced := forceRefresh && prevTok != "" && tok == prevTok
+
 	p.mu.Lock()
+	if p.lastRefreshFailAt == nil {
+		p.lastRefreshFailAt = make(map[string]time.Time)
+	}
+	if tok == "" || stillExpired || unchangedForced {
+		p.lastRefreshFailAt[acct.Email] = time.Now()
+		p.mu.Unlock()
+		if tok == "" {
+			return "", errors.New("no fresh access_token available after refresh")
+		}
+		if stillExpired {
+			return "", errors.New("access_token remained expired after refresh")
+		}
+		return tok, nil
+	}
 	p.lastRefreshAt[acct.Email] = time.Now()
-	if tok != "" {
-		p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
-	}
+	delete(p.lastRefreshFailAt, acct.Email)
+	p.cachedTokens[acct.Email] = cachedTok{token: tok, expiry: exp}
 	p.mu.Unlock()
-	if tok == "" {
-		return "", errors.New("no fresh access_token available after refresh")
-	}
 	return tok, nil
 }
 
