@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -69,6 +71,11 @@ jobs:
             --checksums dist/checksums.txt \
             --homebrew-out dist/agy-pro.rb \
             --scoop-out dist/agy-pro.json
+          python3 scripts/gen-release-notes.py \
+            --tag "${TAG}" \
+            --changelog CHANGELOG.md \
+            --out release-notes.md
+          cat release-notes.md
 
       - name: Publish GitHub Release
         env:
@@ -77,10 +84,11 @@ jobs:
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --title "agy-pro ${TAG}" --notes-file release-notes.md
           else
             gh release create "${TAG}" dist/* \
               --title "agy-pro ${TAG}" \
-              --generate-notes
+              --notes-file release-notes.md
           fi
 
       - name: Sync Homebrew Tap & Scoop Bucket (if TAP_GITHUB_TOKEN is set)
